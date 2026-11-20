@@ -407,3 +407,106 @@ export async function updateCumulativeIntelligenceProfile(
     );
   }
 }
+
+/**
+ * Dispara webhook pós-chamada PME (fail-open, <5s, assinado com HMAC-SHA256 X-Voll-Signature)
+ * contendo resumo, status de qualificação e sugestão de mensagem WhatsApp (FR-006, SC-005).
+ */
+export async function emitPmeCallCompletedWebhook(params: {
+  workspaceId: string;
+  campaignId: string;
+  callId: string;
+  contactName: string;
+  contactPhone: string;
+  externalLeadId?: string | null;
+  outcomeStatus: 'QUALIFIED' | 'CONFIRMED' | 'RESCHEDULED' | 'NO_ANSWER' | 'NOT_INTERESTED';
+  durationSeconds: number;
+  summary: string;
+  transcriptUrl?: string | null;
+}): Promise<void> {
+  try {
+    const { createHmac, randomUUID } = await import('node:crypto');
+    const { getPmeTemplateById } = await import('@voll/shared');
+    const { decryptSecret } = await import('../lib/crypto.js');
+    const { getPool, one } = await import('../db/pool.js');
+
+    const camp = await one<{
+      pme_template_id: string | null;
+      pme_business_config: Record<string, any> | null;
+      outbound_webhook_url: string | null;
+      outbound_webhook_secret_enc: string | null;
+    }>(
+      getPool(),
+      `SELECT pme_template_id, pme_business_config, outbound_webhook_url, outbound_webhook_secret_enc
+         FROM campaigns
+        WHERE id = $1 AND workspace_id = $2`,
+      [params.campaignId, params.workspaceId],
+    );
+
+    if (!camp?.outbound_webhook_url) return;
+
+    const cfg = camp.pme_business_config ?? {};
+    let suggestedMessage = `Olá ${params.contactName}! Obrigado por falar com ${cfg.companyName || 'nossa equipe'}.`;
+    if (
+      camp.pme_template_id === 'CONFIRM_APPOINTMENT' ||
+      camp.pme_template_id === 'QUALIFY_LEAD' ||
+      camp.pme_template_id === 'FRIENDLY_COLLECTION' ||
+      camp.pme_template_id === 'REACTIVATE_BASE'
+    ) {
+      const tpl = getPmeTemplateById(camp.pme_template_id);
+      suggestedMessage = tpl.whatsappFollowupTemplate
+        .replaceAll('{{name}}', params.contactName)
+        .replaceAll('{{companyName}}', String(cfg.companyName || 'nossa equipe'))
+        .replaceAll('{{offerDetails}}', String(cfg.offerDetails || 'seu atendimento'));
+    }
+
+    const payload = {
+      event: 'pme.call.completed' as const,
+      eventId: randomUUID(),
+      occurredAt: new Date().toISOString(),
+      workspaceId: params.workspaceId,
+      campaignId: params.campaignId,
+      templateId: camp.pme_template_id ?? null,
+      callId: params.callId,
+      contact: {
+        name: params.contactName,
+        phone: params.contactPhone,
+        externalLeadId: params.externalLeadId ?? null,
+      },
+      outcome: {
+        status: params.outcomeStatus,
+        durationSeconds: Math.max(0, Math.round(params.durationSeconds || 0)),
+        summary: params.summary,
+        transcriptUrl: params.transcriptUrl ?? null,
+      },
+      whatsappFollowup: {
+        recommended: params.outcomeStatus === 'QUALIFIED' || params.outcomeStatus === 'CONFIRMED' || params.outcomeStatus === 'RESCHEDULED',
+        to: params.contactPhone,
+        suggestedMessage,
+      },
+    };
+
+    const body = JSON.stringify(payload);
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    const secret = decryptSecret(camp.outbound_webhook_secret_enc);
+    if (secret) {
+      const sig = createHmac('sha256', secret).update(body).digest('hex');
+      headers['x-voll-signature'] = `sha256=${sig}`;
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    try {
+      await fetch(camp.outbound_webhook_url, {
+        method: 'POST',
+        headers,
+        body,
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fail-open: webhook PME nunca bloqueia o processamento de resultados ou áudio (Princípio III)
+  }
+}

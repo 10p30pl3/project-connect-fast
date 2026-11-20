@@ -8,12 +8,13 @@ import type { CampaignSummary, Overview } from '../lib/types';
 import { fmtDateTime, fmtMoney, fmtNumber } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import { useExperienceMode } from '../lib/experience-mode';
+import { tBasic } from '../lib/basic-terminology';
 import { Button, btnClass, CampaignStatusBadge, Card, Empty, ErrorState, Field, InfoTooltip, Input, Loading, Modal, PageHeader, Stat, TableWrap, useToast } from '../components/ui';
 import { SaveAsTemplateModal } from '../components/SaveAsTemplateModal';
 
 export function CampaignsPage() {
   const { me, can } = useAuth();
-  const { isAtLeast } = useExperienceMode();
+  const { mode, isAtLeast } = useExperienceMode();
   const isSuper = isSuperAdminRole(me?.role);
   const qc = useQueryClient();
   const toast = useToast();
@@ -235,13 +236,13 @@ export function CampaignsPage() {
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
             <Stat label="Ao vivo" value={fmtNumber(ovQ.data?.attempts.active ?? 0)} tone="good" />
             <Stat
-              label="Reconciliação"
+              label={tBasic('reconciliation', mode)}
               value={fmtNumber(ovQ.data?.attempts.reconciliation ?? 0)}
               tone={(ovQ.data?.attempts.reconciliation ?? 0) > 0 ? 'warn' : undefined}
             />
             <Stat label="Enviadas hoje" value={fmtNumber(ovQ.data?.attempts.sentToday ?? 0)} />
             <Stat label="Contatos" value={fmtNumber(ovQ.data?.contacts ?? 0)} />
-            <Stat label="Mailings" value={fmtNumber(ovQ.data?.mailings ?? 0)} />
+            <Stat label={tBasic('mailings', mode)} value={fmtNumber(ovQ.data?.mailings ?? 0)} />
           </div>
         </Card>
       </div>
@@ -400,7 +401,9 @@ export function CampaignsPage() {
                         <CampaignStatusBadge status={c.status} />
                       </td>
                       <td>
-                        <span className="text-xs text-slate-500">{c.audience.type === 'LIST' ? 'Lista' : 'Mailing'}</span>
+                        <span className="text-xs text-slate-500">
+                          {c.audience.type === 'LIST' ? 'Lista' : tBasic('mailing', mode)}
+                        </span>
                         <div>{c.audience.name}</div>
                       </td>
                       <td>{c.journeyName}</td>

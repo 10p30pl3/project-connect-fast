@@ -159,6 +159,77 @@ export function WebRtcDemoPage() {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [copiedTag, setCopiedTag] = useState(false);
 
+  // Vitrine pública 1-clique (token efêmero + rate limit IP + cap 120s + fallback áudio)
+  const [demoNiche, setDemoNiche] = useState<'CLINIC' | 'REAL_ESTATE' | 'COLLECTION' | 'REACTIVATION'>('CLINIC');
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoState, setDemoState] = useState<
+    | { kind: 'idle' }
+    | { kind: 'live'; sessionId: string; maxDurationSec: number; remainingSec: number; remainingToday: number; ctaUrl: string }
+    | { kind: 'fallback'; audioUrl: string; ctaUrl: string }
+    | { kind: 'ended'; ctaUrl: string }
+    | { kind: 'limited'; message: string; ctaUrl: string }
+  >({ kind: 'idle' });
+
+  useEffect(() => {
+    if (demoState.kind !== 'live') return;
+    if (demoState.remainingSec <= 0) {
+      cleanupMountedWidget(mountedWidgetRef);
+      setDemoState({ kind: 'ended', ctaUrl: demoState.ctaUrl });
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setDemoState((prev) =>
+        prev.kind === 'live' ? { ...prev, remainingSec: Math.max(0, prev.remainingSec - 1) } : prev,
+      );
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [demoState]);
+
+  async function handleStartOneClickDemo() {
+    setDemoLoading(true);
+    try {
+      const res = await fetch('/api/public/webrtc/demo-session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ nichePreset: demoNiche }),
+      });
+      const json = await res.json();
+      if (res.status === 429) {
+        setDemoState({
+          kind: 'limited',
+          message: json.message || 'Limite diário de demonstrações atingido.',
+          ctaUrl: json.ctaUrl || '/login?signup=pme-trial',
+        });
+        return;
+      }
+      if (!res.ok) {
+        toast('error', json.message || 'Não foi possível iniciar a demonstração.');
+        return;
+      }
+      if (json.mode === 'FALLBACK_AUDIO') {
+        setDemoState({
+          kind: 'fallback',
+          audioUrl: json.audioUrl,
+          ctaUrl: json.ctaUrl || '/login?signup=pme-trial',
+        });
+        return;
+      }
+      setDemoState({
+        kind: 'live',
+        sessionId: json.sessionId,
+        maxDurationSec: json.maxDurationSec ?? 120,
+        remainingSec: json.maxDurationSec ?? 120,
+        remainingToday: json.remainingTodayForIp ?? 0,
+        ctaUrl: json.ctaUrl || '/login?signup=pme-trial',
+      });
+      mountedWidgetRef.current?.open?.();
+    } catch {
+      toast('error', 'Falha de conexão ao iniciar demonstração.');
+    } finally {
+      setDemoLoading(false);
+    }
+  }
+
   const mountedRef = useRef<VollVoiceWidgetInstance | null>(null);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -310,6 +381,88 @@ export function WebRtcDemoPage() {
             </Button>
           </Alert>
         )}
+
+        <Card
+          title="Vitrine Interativa · Fale com o Agente IA em 1 Clique"
+          tooltip="Teste gratuito de até 2 minutos por sessão (até 3 sessões/dia por IP) sem cadastro ou configuração SIP."
+          actions={
+            demoState.kind === 'live' ? (
+              <Badge tone="green">
+                Tempo restante: {Math.floor(demoState.remainingSec / 60)}:
+                {String(demoState.remainingSec % 60).padStart(2, '0')}
+              </Badge>
+            ) : undefined
+          }
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['CLINIC', 'Clínica · Confirmar Consulta'],
+                  ['REAL_ESTATE', 'Imobiliária · Qualificar Lead'],
+                  ['COLLECTION', 'Recorrência · Cobrança Amigável'],
+                  ['REACTIVATION', 'PME · Reativar Base'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setDemoNiche(id)}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                    demoNiche === id
+                      ? 'border-brand-700 bg-brand-50 text-brand-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                loading={demoLoading}
+                icon={<PhoneCall className="size-4" aria-hidden />}
+                onClick={() => void handleStartOneClickDemo()}
+              >
+                Conversar com o Agente de Demonstração
+              </Button>
+              <Link to="/login?signup=pme-trial" className={btnClass('secondary', 'md')}>
+                Criar conta grátis (30 min reais)
+              </Link>
+            </div>
+
+            {demoState.kind === 'limited' && (
+              <Alert tone="warn" title="Limite diário de demonstrações atingido">
+                <span>{demoState.message} </span>
+                <Link to={demoState.ctaUrl} className="font-semibold underline">
+                  Criar conta grátis
+                </Link>
+              </Alert>
+            )}
+
+            {demoState.kind === 'fallback' && (
+              <Alert tone="info" title="Demonstração ao vivo pausada pelo teto diário">
+                <div className="mt-1 space-y-2">
+                  <audio controls src={demoState.audioUrl} className="w-full" />
+                  <Link to={demoState.ctaUrl} className="inline-block font-semibold underline">
+                    Criar conta grátis com 30 min reais
+                  </Link>
+                </div>
+              </Alert>
+            )}
+
+            {demoState.kind === 'ended' && (
+              <Alert tone="success" title="Demonstração concluída">
+                <span>Gostou da voz IA? </span>
+                <Link to={demoState.ctaUrl} className="font-semibold underline">
+                  Comece agora com plano previsível em R$ e 30 min de teste
+                </Link>
+              </Alert>
+            )}
+          </div>
+        </Card>
 
         <Card
           title="Widget WebRTC Público"

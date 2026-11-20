@@ -8,13 +8,14 @@ import { fmtDateTime, fmtNumber } from '../lib/format';
 import { useCursorPager, useDebounced } from '../lib/hooks';
 import { useAuth } from '../lib/auth';
 import { useExperienceMode } from '../lib/experience-mode';
+import { tBasic } from '../lib/basic-terminology';
 import { Badge, Button, btnClass, Card, ConfirmDialog, Empty, ErrorState, Field, InfoTooltip, Input, Loading, PageHeader, Pager, TableWrap, useToast } from '../components/ui';
 import { ImportFlow } from '../components/ImportFlow';
 import { formatCell } from '../components/ListEditor';
 
 export function MailingsSection() {
   const { can } = useAuth();
-  const { isAtLeast } = useExperienceMode();
+  const { mode, isAtLeast } = useExperienceMode();
   const qc = useQueryClient();
   const toast = useToast();
   const canWrite = can('mailings.write');
@@ -28,19 +29,21 @@ export function MailingsSection() {
     mutationFn: ({ id, action }: { id: string; action: 'archive' | 'unarchive' }) =>
       post(`/mailings/${id}/${action}`, action === 'archive' ? { reason: 'Arquivado pelo painel' } : undefined),
     onSuccess: (_r, vars) => {
-      toast('success', vars.action === 'archive' ? 'Mailing arquivado.' : 'Mailing desarquivado.');
+      const entity = tBasic('mailing', mode);
+      toast('success', vars.action === 'archive' ? `${entity} arquivada.` : `${entity} desarquivada.`);
       setArchivingMailing(null);
       qc.invalidateQueries({ queryKey: ['mailings'] });
       qc.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (e) => toast('error', errorMessage(e)),
   });
+  const sectionTitle = mode === 'basic' ? 'Listas de Contatos' : 'Mailings (Cargas Originais)';
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <h2 className="text-sm font-semibold text-slate-800">Mailings (Cargas Originais)</h2>
-          <InfoTooltip content="Arquivos CSV e cargas importadas com versionamento e conferência de linhas." />
+          <h2 className="text-sm font-semibold text-slate-800">{sectionTitle}</h2>
+          <InfoTooltip content="Arquivos CSV e listas de contatos importadas com conferência automática de telefones." />
         </div>
         <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
           {(

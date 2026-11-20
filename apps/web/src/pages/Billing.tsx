@@ -21,6 +21,7 @@ import {
   TableWrap,
   useToast,
 } from '../components/ui';
+import { PmeBillingPanel } from '../components/PmeBillingPanel';
 
 type PlanConfig = {
   planName: string;
@@ -352,6 +353,8 @@ export function BillingPage() {
           </div>
         }
       />
+
+      <PmeBillingPanel />
 
       {billingQ.isLoading ? (
         <Loading />

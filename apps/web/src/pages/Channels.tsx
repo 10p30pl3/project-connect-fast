@@ -154,8 +154,12 @@ export function ChannelsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Canais & Integrações"
-        tooltip="Gerencie todos os canais (Voz, WebRTC, WhatsApp, SMS, E-mail e RCS) do básico ao avançado, com endereços técnicos e teste de conectividade integrados."
+        title={!isAtLeast('advanced') ? 'Linha Telefônica & Canais' : 'Canais & Integrações'}
+        tooltip={
+          !isAtLeast('advanced')
+            ? 'Conexão de chamadas pronta para ligar e canais de atendimento da sua empresa.'
+            : 'Gerencie todos os canais (Voz, WebRTC, WhatsApp, SMS, E-mail e RCS) do básico ao avançado, com endereços técnicos e teste de conectividade integrados.'
+        }
         actions={
           <div className="flex items-center gap-2.5">
             <SetupIndicator />

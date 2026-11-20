@@ -193,3 +193,134 @@ export function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
+
+// --- PME Onboarding, Vitrine WebRTC, Billing Pré-Pago Stripe e Agência ---
+export const pmeApi = {
+  getTemplates: () => api<{
+    templates: Array<{
+      id: 'CONFIRM_APPOINTMENT' | 'QUALIFY_LEAD' | 'FRIENDLY_COLLECTION' | 'REACTIVATE_BASE';
+      name: string;
+      nicheLabel: string;
+      tooltipDescription: string;
+      defaultVoiceId: string;
+      defaultSpeedProfile: 'CALM' | 'BALANCED' | 'FAST';
+      requiredFields: string[];
+      sampleCsvHeaders: string[];
+    }>;
+    defaultTrunkReady: boolean;
+    maxConcurrentCalls: number;
+    defaultBusinessHours: { timezone: string; windows: { days: number[]; start: string; end: string }[] };
+  }>('/v1/pme/templates'),
+
+  quickStartCampaign: (body: {
+    templateId: 'CONFIRM_APPOINTMENT' | 'QUALIFY_LEAD' | 'FRIENDLY_COLLECTION' | 'REACTIVATE_BASE';
+    campaignName?: string;
+    companyName: string;
+    offerDetails: string;
+    operatingHoursLabel: string;
+    speedProfile: 'CALM' | 'BALANCED' | 'FAST';
+    allowSpeedToLead24h?: boolean;
+    outboundWebhookUrl?: string;
+    contacts: Array<{ name: string; phone: string; variables?: Record<string, string | number | boolean | null> }>;
+  }) =>
+    api<{
+      campaignId: string;
+      voiceAgentId: string;
+      contactListId: string;
+      validContactsCount: number;
+      sanitizedCount: number;
+      invalidContacts: Array<{ index: number; name: string; phone: string; reason: string }>;
+      trunkMode: 'GLOBAL_DEFAULT';
+      inboundSpeedToLeadUrl: string;
+      inboundWebhookSecret: string;
+    }>('/v1/pme/campaigns/quick-start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { 'Idempotency-Key': newIdempotencyKey() },
+    }),
+
+  getBillingSummary: () =>
+    api<{
+      workspaceId: string;
+      accountType: 'PME' | 'AGENCY' | 'ENTERPRISE';
+      parentWorkspaceId: string | null;
+      planTier: 'STARTER' | 'GROWTH' | 'AGENCY' | 'CUSTOM';
+      planName: string;
+      billingMode: 'PREPAID' | 'POSTPAID';
+      subscriptionStatus: string;
+      monthlyIncludedMinutes: number;
+      prepaidExtraMinutes: number;
+      allocatedMinutesCap: number | null;
+      usedMinutes: number;
+      remainingMinutes: number;
+      usagePercent: number;
+      maxConcurrentCalls: number;
+      byokEnabled: boolean;
+      pausedByQuota: boolean;
+      alert80Reached: boolean;
+      alert100Reached: boolean;
+      stripeConfigured: boolean;
+      invoices: Array<{
+        id: string;
+        status: string | null;
+        amountPaidBrl: number;
+        hostedInvoiceUrl: string | null;
+        createdAt: string;
+      }>;
+      recharges: Array<{
+        id: string;
+        amountBrl: number;
+        minutesGranted: number;
+        status: string;
+        createdAt: string;
+        creditedAt: string | null;
+      }>;
+    }>('/v1/billing/pme/summary'),
+
+  checkoutSubscription: (planTier: 'STARTER' | 'GROWTH' | 'AGENCY') =>
+    api<{ sessionId: string; checkoutUrl: string }>('/v1/billing/stripe/checkout-subscription', {
+      method: 'POST',
+      body: JSON.stringify({ planTier }),
+      headers: { 'Idempotency-Key': newIdempotencyKey() },
+    }),
+
+  checkoutRecharge: (minutesPack: number, amountBrl: number) =>
+    api<{ rechargeId: string; sessionId: string; checkoutUrl: string }>('/v1/billing/stripe/checkout-recharge', {
+      method: 'POST',
+      body: JSON.stringify({ minutesPack, amountBrl }),
+      headers: { 'Idempotency-Key': newIdempotencyKey() },
+    }),
+
+  listAgencyWorkspaces: () =>
+    api<{
+      agencyPool: {
+        monthlyIncludedMinutes: number;
+        prepaidExtraMinutes: number;
+        usedMinutes: number;
+        remainingMinutes: number;
+      };
+      items: Array<{
+        workspaceId: string;
+        name: string;
+        active: boolean;
+        allocatedMinutesCap: number;
+        usedMinutes: number;
+        remainingMinutes: number;
+        maxConcurrentCalls: number;
+        byokEnabled: boolean;
+        pausedByQuota: boolean;
+      }>;
+    }>('/v1/agency/workspaces'),
+
+  createAgencyWorkspace: (body: {
+    name: string;
+    allocatedMinutesCap: number;
+    maxConcurrentCalls: number;
+    byokEnabled: boolean;
+    clientAdminEmail?: string;
+  }) =>
+    api<{ workspaceId: string; parentWorkspaceId: string; name: string }>('/v1/agency/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+};

@@ -24,7 +24,11 @@ import { aiRoutes } from './modules/ai.js';
 import { voiceAgentRoutes } from './modules/voice-agent.js';
 import { telephonyPublicRoutes, telephonyRoutes } from './modules/telephony.js';
 import { whatsappCallingRoutes } from './modules/whatsapp-calling.js';
-import { billingRoutes } from './modules/billing.js';
+import { billingPublicRoutes, billingRoutes } from './modules/billing.js';
+import { pmeRoutes } from './modules/pme.js';
+import { pmeWebhookRoutes } from './modules/pme-webhooks.js';
+import { publicDemoRoutes } from './modules/public-demo.js';
+import { agencyRoutes } from './modules/agency.js';
 import { validateEnv } from './config/env-validator.js';
 import { ensureUpcomingPartitions } from './db/partition-service.js';
 import { registerIdempotencyHook } from './lib/idempotency.js';
@@ -150,6 +154,9 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
       await authRoutes(api, { loginRateMax: opts.loginRateMax ?? 20 });
       await connectorRoutes(api); // público, autenticado por HMAC
       await telephonyPublicRoutes(api); // widget público /public/webrtc/* e bundle legado /telephony/webrtc/widget.js
+      await publicDemoRoutes(api); // vitrine pública 1-clique /public/webrtc/demo-session (token efêmero + rate limit IP)
+      await pmeWebhookRoutes(api); // webhook Speed-to-Lead autenticado por X-Voll-Webhook-Secret
+      await billingPublicRoutes(api); // webhook Stripe assinado /v1/billing/stripe/webhook
       await whatsappCallingRoutes(api); // webhooks Meta /webhooks/whatsapp-calling/* e callback interno /internal/webrtc/*
       await api.register(async (p) => {
         p.addHook('preHandler', authenticate);
@@ -168,6 +175,8 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
         await voiceAgentRoutes(p);
         await telephonyRoutes(p);
         await billingRoutes(p);
+        await pmeRoutes(p);
+        await agencyRoutes(p);
         if (!config.isProduction) await simRoutes(p);
       });
     },

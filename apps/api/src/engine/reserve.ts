@@ -10,10 +10,11 @@ import {
   createWorkspaceTrunkBudgetPool,
   type WorkspaceTrunkBudgetPool,
 } from './trunk-capacity.js';
+import { evaluateWorkspaceQuota } from '../services/pme-quota.js';
 
 const STEP_SKIP_REASONS: ReasonCode[] = ['NO_DESTINATION', 'CHANNEL_EXHAUSTED', 'DESTINATION_BLOCKED'];
 
-export type ReserveOutcome = { reserved: string } | { skipped: ReasonCode | 'NOT_FOUND' | 'STEP_ADVANCED' };
+export type ReserveOutcome = { reserved: string } | { skipped: ReasonCode | 'NOT_FOUND' | 'STEP_ADVANCED' | 'QUOTA_EXCEEDED' };
 
 /** Avança a etapa quando não há destino utilizável (§6.2 passo 13); sem etapas → conclui sem sucesso. */
 export async function advanceStage(
@@ -57,6 +58,18 @@ export async function reserveEnrollment(campaignId: string, enrollmentId: string
       );
       const rt = await loadCampaignRuntime(c, campaignId);
       if (!fresh || !rt) return { skipped: 'NOT_FOUND' as const };
+      const quota = await evaluateWorkspaceQuota(rt.workspaceId, c).catch(() => ({ allowed: true, reason: 'OK' as const }));
+      if (!quota.allowed) {
+        await logEvent(c, {
+          workspaceId: rt.workspaceId,
+          campaignId: rt.id,
+          contactId: fresh.contact_id,
+          type: 'QUOTA_PAUSED',
+          reason: quota.reason,
+          data: { enrollmentId: fresh.id },
+        }).catch(() => {});
+        return { skipped: 'QUOTA_EXCEEDED' as const };
+      }
       const ctx = (await buildContexts(c, rt, [fresh], now)).get(fresh.id)!;
       const ev = evaluateEnrollment(ctx);
       await c.query(`UPDATE enrollments SET last_evaluated_at=$2, scheduled_callback_at=NULL WHERE id=$1`, [fresh.id, now]);

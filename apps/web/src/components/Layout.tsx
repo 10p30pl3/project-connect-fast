@@ -614,9 +614,15 @@ export function Layout() {
                         ? !isAtLeast('advanced')
                           ? 'Gravações'
                           : 'Telefonia'
-                        : it.to === '/consumo' && !isSuper
-                          ? 'Consumo de Tempo'
-                          : it.label;
+                        : it.to === '/mailings' && !isAtLeast('advanced')
+                          ? 'Listas de Contatos'
+                          : it.to === '/canais' && !isAtLeast('advanced')
+                            ? 'Linha Telefônica'
+                            : it.to === '/consumo' && !isSuper
+                              ? !isAtLeast('advanced')
+                                ? 'Plano e Saldo'
+                                : 'Consumo de Tempo'
+                              : it.label;
                     const itemIcon = it.to === '/consumo' && !isSuper ? <Clock className={ico} aria-hidden /> : it.icon;
 
                     return (

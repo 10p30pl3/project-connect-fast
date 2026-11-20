@@ -23,6 +23,7 @@ import { decryptSecret, encryptSecret, maskSecret } from '../lib/crypto.js';
 import { idempotencyGuard } from '../lib/idempotency.js';
 import { loadWorkspaceTrunkSnapshot } from '../engine/trunk-capacity.js';
 import { computeSetupSteps, loadSetupSnapshot } from '../lib/telephony-setup.js';
+import { verifyEphemeralDemoToken } from '../services/public-demo.js';
 
 const DEFAULT_TIMEOUT_MS = 8000;
 const LONG_TIMEOUT_MS = 20000;
@@ -726,6 +727,13 @@ export async function telephonyPublicRoutes(app: FastifyInstance) {
       );
     }
 
+    const demoTokenHeader =
+      typeof req.headers['x-voll-demo-token'] === 'string' ? req.headers['x-voll-demo-token'].trim() : '';
+    const demoPayload = demoTokenHeader ? verifyEphemeralDemoToken(demoTokenHeader) : null;
+    if (demoTokenHeader && !demoPayload) {
+      throw new HttpError(401, 'Token de demonstração inválido', 'A sessão de demonstração expirou. Clique novamente para iniciar.');
+    }
+
     const gwRes = await proxyJson(
       conn.workspace_id,
       '/v1/webrtc/offer',
@@ -733,12 +741,14 @@ export async function telephonyPublicRoutes(app: FastifyInstance) {
         tenantId: routing.tenantId,
         sdpOffer: body.sdpOffer,
         caller: body.caller || 'web-visitor',
+        ...(demoPayload ? { maxDurationSec: demoPayload.maxDurationSec } : {}),
         metadata: {
           ...(body.metadata ?? {}),
-          source: 'web_widget',
+          source: demoPayload ? 'public_demo_showcase' : 'web_widget',
           connectionId: conn.id,
           workspaceId: conn.workspace_id,
           agentSource: routing.source,
+          ...(demoPayload ? { demoSessionId: demoPayload.sid, maxDurationSec: demoPayload.maxDurationSec } : {}),
           ...(routing.matchedRule?.id ? { routeId: routing.matchedRule.id } : {}),
         },
       }),

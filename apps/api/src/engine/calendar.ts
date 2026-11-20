@@ -125,3 +125,28 @@ export function strategySummary(c: StrategyConfig): string {
     `Bloqueios e limites globais prevalem sobre o template.`
   );
 }
+
+/** Janela comercial padrão Brasil (Procon/Anatel) para campanhas PME: seg–sex 08h–20h, sáb 08h–14h, dom bloqueado. */
+export const DEFAULT_PME_BR_CALENDAR: OperationCalendarLike = {
+  timezone: 'America/Sao_Paulo',
+  windows: [
+    { days: [1, 2, 3, 4, 5], start: '08:00', end: '20:00' },
+    { days: [6], start: '08:00', end: '14:00' },
+  ],
+  holidayPolicy: 'BLOCK',
+};
+
+export function resolvePmeDispatchSchedule(
+  cal: CalendarInput = DEFAULT_PME_BR_CALENDAR,
+  now: Date = new Date(),
+  allow24h: boolean = false,
+): { dispatchMode: 'IMMEDIATE' | 'QUEUED_NEXT_WINDOW'; scheduledFor: Date } {
+  if (allow24h || inCalendar(cal, now)) {
+    return { dispatchMode: 'IMMEDIATE', scheduledFor: now };
+  }
+  const next = nextWindowStart(cal, now);
+  return {
+    dispatchMode: 'QUEUED_NEXT_WINDOW',
+    scheduledFor: next ?? now,
+  };
+}

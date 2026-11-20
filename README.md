@@ -66,3 +66,11 @@ docs/API.md    contrato HTTP entre front e back
 ## Fora desta entrega
 
 Retorno agendado, Central de decisão (A/B, otimização, conciliação de faturas), observabilidade avançada, visualizações salvas, conectores reais (o contrato `connectors/adapter.ts` está pronto para plugá-los), prompt de regras em linguagem natural nas listas e calendário com faixas por dia.
+
+## Modo PME (`010-pme-onboarding-readiness`)
+
+- **Onboarding em <10 minutos (`/api/v1/pme/templates`, `/api/v1/pme/campaigns/quick-start`)**: 4 templates prontos (*Confirmar Consulta*, *Qualificar Lead*, *Cobrança Amigável*, *Reativar Base*), sanitização automática de telefones brasileiros (`+55`), calendário comercial padrão Brasil (Procon/Anatel) e vinculação silenciosa ao tronco `GLOBAL_DEFAULT`.
+- **Linguagem 100% de negócio no Modo Básico**: glossário centralizado em `apps/web/src/lib/basic-terminology.ts` (*Lista de Contatos*, *Linha Telefônica*, *Velocidade de Disparo*, *Pendentes de Confirmação*).
+- **Vitrine Pública `/webrtc-demo` (`/api/public/webrtc/demo-session`)**: 1 clique anônimo com token efêmero, rate limit 3 sessões/dia por IP, cap rígido de 2 min no `voice-gateway` e fallback de áudio gravado.
+- **Integrações Plug-and-Play**: webhook de entrada Speed-to-Lead (`POST /api/v1/webhooks/campaigns/:campaignId/leads`), webhook pós-chamada/WhatsApp assinado com HMAC (`X-Voll-Signature`) e receitas copiáveis (RD Station, Kommo, Pipedrive, Bitrix24, HubSpot, Google Sheets, n8n/Make).
+- **Planos Pré-Pagos em R$ (Stripe) & Agência Multi-Tenant**: serviço Stripe portado da infraestrutura `monitor` (`apps/api/src/services/stripe-billing.ts`), controle de cota pré-paga em `engine/reserve.ts` com pausa automática em 100% (sem derrubar chamadas em curso) e hierarquia pai-filho (`/api/v1/agency/workspaces`) com pool central e BYOK opcional.

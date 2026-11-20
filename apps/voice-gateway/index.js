@@ -2427,12 +2427,21 @@ async function startWebRtcSession({ tenantId, sdpOffer, caller = 'web-visitor', 
   }
 
   const extraInstructions = metadata?.instructions ? String(metadata.instructions).trim() : '';
-  const tenant = extraInstructions
-    ? {
-        ...baseTenant,
-        instructions: `${baseTenant.instructions ? baseTenant.instructions + '\n\n' : ''}${extraInstructions}`
-      }
-    : baseTenant;
+  const requestedMaxDur = Number(metadata?.maxDurationSec);
+  const effectiveMaxDurationSec =
+    Number.isFinite(requestedMaxDur) && requestedMaxDur >= 15
+      ? Math.min(requestedMaxDur, Number(baseTenant.maxDurationSec || process.env.MAX_CALL_DURATION_SEC || 180))
+      : baseTenant.maxDurationSec;
+  const tenant =
+    extraInstructions || effectiveMaxDurationSec !== baseTenant.maxDurationSec
+      ? {
+          ...baseTenant,
+          ...(extraInstructions
+            ? { instructions: `${baseTenant.instructions ? baseTenant.instructions + '\n\n' : ''}${extraInstructions}` }
+            : {}),
+          ...(effectiveMaxDurationSec ? { maxDurationSec: effectiveMaxDurationSec } : {}),
+        }
+      : baseTenant;
 
   const slotCheck = tenantManager.tryAcquireSlot(tenant);
   if (!slotCheck.allowed) {

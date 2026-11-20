@@ -1656,5 +1656,7 @@ export function defaultOpenAiModel(engine: string | undefined | null): string {
   return engine === 'openai_live' ? OPENAI_ENGINE_MODELS.openai_live.default : OPENAI_ENGINE_MODELS.openai.default;
 }
 
+export * from './pme-templates.js';
+
 
 

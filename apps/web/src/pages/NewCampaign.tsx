@@ -84,6 +84,7 @@ import {
 } from '../components/CampaignWizardInspector';
 import { useAuth } from '../lib/auth';
 import { useExperienceMode } from '../lib/experience-mode';
+import { PmeQuickStartWizard } from '../components/PmeQuickStartWizard';
 
 type Step = CampaignDraft['step'];
 
@@ -136,13 +137,14 @@ export function NewCampaignPage() {
   const modeloId = sp.get('modeloId');
   const listaId = sp.get('lista');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [useFullWizard, setUseFullWizard] = useState(false);
   const listaAppliedRef = useRef(false);
 
   const steps = useMemo<{ id: Step; label: string; num: number }[]>(
     () =>
       isBasic
         ? [
-            { id: 'MAILING', label: 'Mailing', num: 1 },
+            { id: 'MAILING', label: 'Lista de Contatos', num: 1 },
             { id: 'ACTIVATION', label: 'Acionamento', num: 2 },
             { id: 'CAMPAIGN', label: 'Resumo', num: 3 },
           ]
@@ -479,13 +481,25 @@ export function NewCampaignPage() {
     );
   }
 
+  if (isBasic && !useFullWizard && !modeloId && !listaId) {
+    return (
+      <div className="mx-auto max-w-6xl space-y-6">
+        <PageHeader
+          title="Nova campanha"
+          tooltip="Modo Básico: escolha 1 dos 4 modelos prontos PME, suba sua Lista de Contatos em CSV e inicie com Linha Telefônica inclusa em menos de 10 minutos."
+        />
+        <PmeQuickStartWizard onSwitchToFullWizard={() => setUseFullWizard(true)} />
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <PageHeader
         title="Nova campanha"
         tooltip={
           isBasic
-            ? 'Modo Básico: fluxo direto em 3 etapas (Mailing, Acionamento e Resumo), aplicando 100% da base elegível.'
+            ? 'Modo Básico: fluxo direto em 3 etapas (Lista de Contatos, Acionamento e Resumo), aplicando 100% da base elegível.'
             : 'Modo Avançado: assistente completo em 4 etapas com filtros de público, jornadas multicanal, estratégias e controle de troncos.'
         }
         actions={

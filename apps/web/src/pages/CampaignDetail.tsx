@@ -75,6 +75,7 @@ import { AttemptsTable } from '../components/AttemptsTable';
 import { JourneySteps, StrategySummary } from '../components/Summaries';
 import { Progress } from './Campaigns';
 import { SaveAsTemplateModal } from '../components/SaveAsTemplateModal';
+import { PmeIntegrationRecipes } from '../components/PmeIntegrationRecipes';
 
 export function CampaignDetailPage() {
   const { id = '' } = useParams();
@@ -118,6 +119,7 @@ export function CampaignDetailPage() {
           { value: 'tentativas', label: 'Tentativas', content: <AttemptsTab id={id} /> },
           { value: 'elegibilidade', label: 'Elegibilidade e reservas', content: <EligibilityTab id={id} /> },
           { value: 'indicadores', label: 'Indicadores', content: <IndicatorsTab id={id} /> },
+          { value: 'integracoes', label: 'Integrações & WhatsApp', content: <PmeIntegrationRecipes campaignId={c.id} /> },
           { value: 'historico', label: 'Histórico', content: <HistoryTab id={id} /> },
         ]}
       />

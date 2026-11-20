@@ -7,15 +7,21 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { isSuperAdminRole } from '@voll/shared';
-import { actor, requireSuperAdmin } from '../auth/context.js';
+import {
+  isSuperAdminRole,
+  PmeStripeCheckoutRechargeSchema,
+  PmeStripeCheckoutSubscriptionSchema,
+} from '@voll/shared';
+import { actor, requireRoles, requireSuperAdmin, CAN } from '../auth/context.js';
 import { ensureUpcomingPartitions } from '../db/partition-service.js';
-import { getPool, one, q } from '../db/pool.js';
+import { getPool, one, q, tx } from '../db/pool.js';
 import { audit } from '../lib/audit.js';
 import { sha256Hex } from '../lib/crypto.js';
 import { idempotencyGuard } from '../lib/idempotency.js';
 import { HttpError, parse } from '../lib/problem.js';
 import { proxyJson } from './telephony.js';
+import { creditPrepaidRechargeAtomic, getPmeBillingSummary } from '../services/pme-quota.js';
+import { PME_PLAN_CATALOG, stripeBillingService } from '../services/stripe-billing.js';
 
 type PlanRow = {
   workspace_id: string;
@@ -846,4 +852,270 @@ export async function billingRoutes(app: FastifyInstance) {
       return { ok: true, workspaceId, plan: next };
     },
   );
+
+  // --- PME Prepaid Summary & Stripe Checkout (portado da infra monitor) ---
+  app.get('/v1/billing/pme/summary', async (req) => {
+    const a = actor(req);
+    const db = getPool();
+    const summary = await getPmeBillingSummary(db, a.workspaceId);
+    const planRow = await one<{ stripe_customer_id: string | null }>(
+      db,
+      `SELECT stripe_customer_id FROM tenant_billing_plans WHERE workspace_id = $1`,
+      [a.workspaceId],
+    ).catch(() => null);
+    const invoices = planRow?.stripe_customer_id
+      ? await stripeBillingService.listCustomerInvoices(planRow.stripe_customer_id).catch(() => [])
+      : [];
+    const recharges = await q<{
+      id: string;
+      amount_brl: number;
+      minutes_granted: number;
+      status: string;
+      created_at: string;
+      credited_at: string | null;
+    }>(
+      db,
+      `SELECT id, amount_brl::float8, minutes_granted, status, created_at, credited_at
+         FROM billing_prepaid_recharges
+        WHERE workspace_id = $1
+        ORDER BY created_at DESC
+        LIMIT 10`,
+      [a.workspaceId],
+    ).catch(() => []);
+
+    return {
+      ...summary,
+      catalog: PME_PLAN_CATALOG,
+      invoices,
+      recharges: recharges.map((r) => ({
+        id: r.id,
+        amountBrl: r.amount_brl,
+        minutesGranted: r.minutes_granted,
+        status: r.status,
+        createdAt: r.created_at,
+        creditedAt: r.credited_at,
+      })),
+    };
+  });
+
+  app.post(
+    '/v1/billing/stripe/checkout-subscription',
+    { preHandler: [requireRoles(...CAN.manageData), idempotencyGuard('billing.stripe.checkout_subscription')] },
+    async (req) => {
+      const a = actor(req);
+      const body = parse(PmeStripeCheckoutSubscriptionSchema, req.body);
+      const db = getPool();
+      const ws = await one<{ name: string; stripe_customer_id: string | null }>(
+        db,
+        `SELECT w.name, p.stripe_customer_id
+           FROM workspaces w
+           LEFT JOIN tenant_billing_plans p ON p.workspace_id = w.id
+          WHERE w.id = $1`,
+        [a.workspaceId],
+      );
+
+      const webOrigin = String(process.env.WEB_ORIGIN || 'http://localhost:5173').replace(/\/+$/, '');
+      const idemKey = (req.headers['idempotency-key'] as string | undefined) ?? undefined;
+      const customerId = await stripeBillingService.createOrUpdateCustomer({
+        workspaceId: a.workspaceId,
+        name: ws?.name || 'Workspace Voll PME',
+        existingCustomerId: ws?.stripe_customer_id,
+        idempotencyKey: idemKey,
+      });
+
+      await db.query(
+        `UPDATE tenant_billing_plans SET stripe_customer_id = $2, updated_at = now() WHERE workspace_id = $1`,
+        [a.workspaceId, customerId],
+      );
+
+      const session = await stripeBillingService.createSubscriptionSession({
+        customerId,
+        workspaceId: a.workspaceId,
+        planTier: body.planTier,
+        successUrl: body.successUrl || `${webOrigin}/billing?checkout=success`,
+        cancelUrl: body.cancelUrl || `${webOrigin}/billing?checkout=cancel`,
+        idempotencyKey: idemKey,
+      });
+
+      return session;
+    },
+  );
+
+  app.post(
+    '/v1/billing/stripe/checkout-recharge',
+    { preHandler: [requireRoles(...CAN.manageData), idempotencyGuard('billing.stripe.checkout_recharge')] },
+    async (req) => {
+      const a = actor(req);
+      const body = parse(PmeStripeCheckoutRechargeSchema, req.body);
+      const db = getPool();
+      const ws = await one<{ name: string; stripe_customer_id: string | null }>(
+        db,
+        `SELECT w.name, p.stripe_customer_id
+           FROM workspaces w
+           LEFT JOIN tenant_billing_plans p ON p.workspace_id = w.id
+          WHERE w.id = $1`,
+        [a.workspaceId],
+      );
+
+      const webOrigin = String(process.env.WEB_ORIGIN || 'http://localhost:5173').replace(/\/+$/, '');
+      const idemKey = (req.headers['idempotency-key'] as string | undefined) ?? undefined;
+      const customerId = await stripeBillingService.createOrUpdateCustomer({
+        workspaceId: a.workspaceId,
+        name: ws?.name || 'Workspace Voll PME',
+        existingCustomerId: ws?.stripe_customer_id,
+        idempotencyKey: idemKey,
+      });
+
+      await db.query(
+        `UPDATE tenant_billing_plans SET stripe_customer_id = $2, updated_at = now() WHERE workspace_id = $1`,
+        [a.workspaceId, customerId],
+      );
+
+      const recharge = await one<{ id: string }>(
+        db,
+        `INSERT INTO billing_prepaid_recharges (workspace_id, amount_brl, minutes_granted, status)
+         VALUES ($1, $2, $3, 'PENDING')
+         RETURNING id`,
+        [a.workspaceId, body.amountBrl, body.minutesPack],
+      );
+
+      const session = await stripeBillingService.createRechargeSession({
+        customerId,
+        workspaceId: a.workspaceId,
+        rechargeId: recharge!.id,
+        minutesPack: body.minutesPack,
+        amountBrl: body.amountBrl,
+        successUrl: body.successUrl || `${webOrigin}/billing?recharge=success`,
+        cancelUrl: body.cancelUrl || `${webOrigin}/billing?recharge=cancel`,
+        idempotencyKey: idemKey,
+      });
+
+      await db.query(
+        `UPDATE billing_prepaid_recharges SET stripe_checkout_session_id = $2 WHERE id = $1`,
+        [recharge!.id, session.sessionId],
+      );
+
+      return { rechargeId: recharge!.id, ...session };
+    },
+  );
+}
+
+/**
+ * Webhook público assinado do Stripe (`POST /api/v1/billing/stripe/webhook`) com idempotência via `billing_stripe_events`.
+ */
+export async function billingPublicRoutes(app: FastifyInstance) {
+  app.post('/v1/billing/stripe/webhook', async (req, reply) => {
+    const sig = String(req.headers['stripe-signature'] ?? '').trim();
+    const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
+    if (!sig) {
+      throw new HttpError(400, 'Assinatura ausente', 'Header stripe-signature é obrigatório.');
+    }
+
+    let event: ReturnType<typeof stripeBillingService.verifyWebhookSignature>;
+    try {
+      event = stripeBillingService.verifyWebhookSignature(rawBody, sig);
+    } catch {
+      throw new HttpError(400, 'Assinatura inválida', 'Falha na verificação do webhook Stripe.');
+    }
+
+    const result = await tx(async (c) => {
+      const inserted = await c.query(
+        `INSERT INTO billing_stripe_events (stripe_event_id, event_type, payload_summary)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (stripe_event_id) DO NOTHING
+         RETURNING stripe_event_id`,
+        [event.id, event.type, JSON.stringify({ livemode: event.livemode })],
+      );
+      if (inserted.rowCount === 0) {
+        return { duplicate: true };
+      }
+
+      const obj = event.data.object as any;
+      const meta = obj?.metadata ?? {};
+      const workspaceId = typeof meta.workspaceId === 'string' ? meta.workspaceId : null;
+
+      if (event.type === 'checkout.session.completed') {
+        if (meta.kind === 'PME_PREPAID_RECHARGE' && workspaceId) {
+          await creditPrepaidRechargeAtomic(c, {
+            workspaceId,
+            rechargeId: meta.rechargeId,
+            stripeCheckoutSessionId: obj.id,
+            stripePaymentIntentId: typeof obj.payment_intent === 'string' ? obj.payment_intent : null,
+            minutesGranted: Number(meta.minutesPack ?? 0),
+          });
+        } else if (meta.kind === 'PME_SUBSCRIPTION' && workspaceId) {
+          const tier = (meta.planTier as 'STARTER' | 'GROWTH' | 'AGENCY') || 'STARTER';
+          const catalog = PME_PLAN_CATALOG[tier] ?? PME_PLAN_CATALOG.STARTER;
+          await c.query(
+            `UPDATE tenant_billing_plans
+                SET plan_tier = $2,
+                    plan_name = $3,
+                    monthly_included_minutes = $4,
+                    monthly_platform_fee_brl = $5,
+                    max_concurrent_calls = $6,
+                    stripe_subscription_id = COALESCE($7, stripe_subscription_id),
+                    subscription_status = 'ACTIVE',
+                    quota_paused_at = NULL,
+                    alert_80_sent_at = NULL,
+                    alert_100_sent_at = NULL,
+                    updated_at = now()
+              WHERE workspace_id = $1`,
+            [
+              workspaceId,
+              tier,
+              catalog.planName,
+              catalog.monthlyIncludedMinutes,
+              catalog.monthlyPriceBrl,
+              catalog.maxConcurrentCalls,
+              typeof obj.subscription === 'string' ? obj.subscription : null,
+            ],
+          );
+          if (tier === 'AGENCY') {
+            await c.query(`UPDATE workspaces SET account_type = 'AGENCY', plan_code = 'AGENCY' WHERE id = $1`, [
+              workspaceId,
+            ]);
+          } else {
+            await c.query(`UPDATE workspaces SET plan_code = $2 WHERE id = $1`, [workspaceId, tier]);
+          }
+        }
+      } else if (event.type === 'invoice.paid' && typeof obj.subscription === 'string') {
+        await c.query(
+          `UPDATE tenant_billing_plans
+              SET subscription_status = 'ACTIVE',
+                  quota_paused_at = NULL,
+                  alert_80_sent_at = NULL,
+                  alert_100_sent_at = NULL,
+                  updated_at = now()
+            WHERE stripe_subscription_id = $1`,
+          [obj.subscription],
+        );
+      } else if (
+        (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') &&
+        typeof obj.id === 'string'
+      ) {
+        const mappedStatus =
+          event.type === 'customer.subscription.deleted'
+            ? 'CANCELED'
+            : obj.status === 'past_due'
+              ? 'PAST_DUE'
+              : obj.status === 'paused'
+                ? 'PAUSED'
+                : 'ACTIVE';
+        await c.query(
+          `UPDATE tenant_billing_plans SET subscription_status = $2, updated_at = now() WHERE stripe_subscription_id = $1`,
+          [obj.id, mappedStatus],
+        );
+      }
+
+      if (workspaceId) {
+        await c.query(`UPDATE billing_stripe_events SET workspace_id = $2 WHERE stripe_event_id = $1`, [
+          event.id,
+          workspaceId,
+        ]);
+      }
+      return { duplicate: false };
+    });
+
+    return reply.code(200).send({ received: true, duplicate: result.duplicate });
+  });
 }

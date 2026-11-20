@@ -9,7 +9,7 @@ export const EXPERIENCE_MODE_META: Record<
   basic: {
     label: 'Básico',
     shortLabel: 'Básico',
-    description: 'Essencial do dia a dia: visão geral, campanhas, contatos, mailings, calendários, canais, agentes de voz, telefonia e consumo de tempo.',
+    description: 'Essencial do dia a dia: visão geral, campanhas, contatos, listas de contatos, horários, canais, agentes de voz, linha telefônica e saldo de minutos.',
     order: 0,
   },
   advanced: {
