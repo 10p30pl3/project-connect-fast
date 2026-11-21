@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import { InternalWebRtcEndedSchema } from '@voll/shared';
 import { config } from '../config.js';
 import { getPool, one } from '../db/pool.js';
+import { decryptSecret } from '../lib/crypto.js';
 import { HttpError, parse } from '../lib/problem.js';
 import {
   jsonInit,
@@ -60,6 +61,13 @@ function buildInternalEndedBaseUrl(req: any): string {
   return `${proto}://${host}/api/internal/webrtc`;
 }
 
+const COEXISTENCE_WEBHOOK_FIELDS = new Set([
+  'smb_message_echoes',
+  'smb_app_state_sync',
+  'history',
+  'account_update',
+]);
+
 function extractMetaCallEvents(body: any): any[] {
   const out: any[] = [];
   const entries = Array.isArray(body?.entry) ? body.entry : [];
@@ -78,6 +86,21 @@ function extractMetaCallEvents(body: any): any[] {
   return out;
 }
 
+function extractMetaCoexistenceEvents(body: any): { field: string; value: any }[] {
+  const out: { field: string; value: any }[] = [];
+  const entries = Array.isArray(body?.entry) ? body.entry : [];
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const field = String(change?.field ?? '');
+      if (COEXISTENCE_WEBHOOK_FIELDS.has(field)) {
+        out.push({ field, value: change?.value ?? {} });
+      }
+    }
+  }
+  return out;
+}
+
 export async function whatsappCallingRoutes(app: FastifyInstance) {
   app.get<{
     Params: { connectionId: string };
@@ -85,10 +108,10 @@ export async function whatsappCallingRoutes(app: FastifyInstance) {
   }>('/webhooks/whatsapp-calling/:connectionId', async (req, reply) => {
     const conn = await one<{ id: string; config: any }>(
       getPool(),
-      `SELECT id, config FROM connections WHERE id = $1 AND channel_type = 'WEBRTC'::channel_type`,
+      `SELECT id, config FROM connections WHERE id = $1 AND channel_type IN ('WEBRTC'::channel_type, 'WHATSAPP'::channel_type)`,
       [req.params.connectionId],
     ).catch(() => null);
-    if (!conn) throw new HttpError(404, 'Canal WebRTC não encontrado');
+    if (!conn) throw new HttpError(404, 'Canal WebRTC/WhatsApp não encontrado');
 
     const mode = req.query['hub.mode'];
     const token = String(req.query['hub.verify_token'] ?? '');
@@ -102,16 +125,18 @@ export async function whatsappCallingRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { connectionId: string } }>('/webhooks/whatsapp-calling/:connectionId', async (req) => {
-    const conn = await one<{ id: string; workspace_id: string; active: boolean; config: any }>(
+    const conn = await one<{ id: string; workspace_id: string; channel_type: string; active: boolean; config: any }>(
       getPool(),
-      `SELECT id, workspace_id, active, config
+      `SELECT id, workspace_id, channel_type, active, config
          FROM connections
-        WHERE id = $1 AND channel_type = 'WEBRTC'::channel_type`,
+        WHERE id = $1 AND channel_type IN ('WEBRTC'::channel_type, 'WHATSAPP'::channel_type)`,
       [req.params.connectionId],
     ).catch(() => null);
-    if (!conn) throw new HttpError(404, 'Canal WebRTC não encontrado');
+    if (!conn) throw new HttpError(404, 'Canal WebRTC/WhatsApp não encontrado');
 
-    const appSecret = String(conn.config?.whatsappAppSecret ?? '').trim();
+    const appSecret = String(
+      decryptSecret(conn.config?.whatsappAppSecret) || process.env.META_APP_SECRET || config.metaAppSecret || '',
+    ).trim();
     if (!appSecret) {
       throw new HttpError(401, 'Webhook sem assinatura configurada', 'Configure o Meta App Secret neste canal WebRTC.');
     }
@@ -123,18 +148,56 @@ export async function whatsappCallingRoutes(app: FastifyInstance) {
     if (!conn.active) {
       throw new HttpError(403, 'Canal WebRTC inativo', 'Este canal WebRTC está desabilitado.');
     }
+
+    const events = extractMetaCallEvents(req.body);
+    const coexistenceEvents = extractMetaCoexistenceEvents(req.body);
+
+    if (coexistenceEvents.length > 0) {
+      const fields = Array.from(new Set(coexistenceEvents.map((e) => e.field)));
+      const historyChunk = coexistenceEvents.find((e) => e.field === 'history');
+      const historyProgress =
+        typeof historyChunk?.value?.metadata?.progress === 'number'
+          ? historyChunk.value.metadata.progress
+          : undefined;
+      req.log.info(
+        { connectionId: conn.id, fields, count: coexistenceEvents.length, historyProgress },
+        'Meta Coexistence webhook recebido',
+      );
+      if (conn.config?.metaOnboarding && typeof conn.config.metaOnboarding === 'object') {
+        const nextMeta = {
+          ...conn.config.metaOnboarding,
+          lastCoexistenceEventAt: new Date().toISOString(),
+          ...(historyProgress !== undefined ? { lastHistoryProgress: historyProgress } : {}),
+        };
+        await getPool()
+          .query(`UPDATE connections SET config = $2, updated_at = now() WHERE id = $1`, [
+            conn.id,
+            { ...conn.config, metaOnboarding: nextMeta },
+          ])
+          .catch(() => {});
+      }
+      if (events.length === 0) {
+        return {
+          accepted: true,
+          processed: 0,
+          duplicates: 0,
+          coexistenceEvents: coexistenceEvents.length,
+          fields,
+        };
+      }
+    }
+
     const mode = conn.config?.webrtcMode ?? 'BOTH';
-    if (mode !== 'WHATSAPP_CALLING' && mode !== 'BOTH') {
+    if (conn.channel_type === 'WEBRTC' && mode !== 'WHATSAPP_CALLING' && mode !== 'BOTH') {
       throw new HttpError(403, 'WhatsApp Calling desabilitado', 'Este canal está configurado apenas para Web Widget.');
     }
 
     const phoneNumberId = String(conn.config?.whatsappPhoneNumberId ?? '').trim();
-    const accessToken = String(conn.config?.whatsappAccessToken ?? '').trim();
+    const accessToken = decryptSecret(conn.config?.whatsappAccessToken);
     if (!phoneNumberId || !accessToken) {
       throw new HttpError(422, 'Credenciais WhatsApp incompletas', 'Configure Phone Number ID e Access Token neste canal.');
     }
 
-    const events = extractMetaCallEvents(req.body);
     let processed = 0;
     let duplicates = 0;
     const endedCallbackBaseUrl = buildInternalEndedBaseUrl(req);
@@ -287,7 +350,7 @@ export async function whatsappCallingRoutes(app: FastifyInstance) {
         [session.whatsapp_call_id],
       );
       const phoneNumberId = String(session.config?.whatsappPhoneNumberId ?? '').trim();
-      const accessToken = String(session.config?.whatsappAccessToken ?? '').trim();
+      const accessToken = decryptSecret(session.config?.whatsappAccessToken);
       if (phoneNumberId && accessToken) {
         await sendMetaCallAction(phoneNumberId, accessToken, {
           messaging_product: 'whatsapp',

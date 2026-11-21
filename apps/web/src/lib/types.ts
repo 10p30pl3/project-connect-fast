@@ -19,6 +19,8 @@ import type {
   ConnectionTestResult,
   EnrollmentState,
   JourneyStep,
+  MetaEmbeddedSignupConfig,
+  MetaOnboardingMetadata,
   OperationCalendar,
   OperationPurpose,
   ReasonCode,
@@ -216,8 +218,9 @@ export type Connection = {
   hasWhatsappAccessToken?: boolean;
   whatsappAppSecretMasked?: string | null;
   whatsappAccessTokenMasked?: string | null;
+  metaOnboarding?: MetaOnboardingMetadata | null;
 };
-export type { ConnectionTestResult, TelephonySetupStatus, TelephonySetupStep, TelephonySetupStepId, TelephonySetupWarning };
+export type { ConnectionTestResult, MetaEmbeddedSignupConfig, MetaOnboardingMetadata, TelephonySetupStatus, TelephonySetupStep, TelephonySetupStepId, TelephonySetupWarning };
 export type JourneyStepView = JourneyStep & { connectionName?: string };
 export type Journey = { id: string; name: string; latestVersion: { id: string; version: number; steps: JourneyStepView[] } | null };
 export type StrategyVersion = { id: string; version: number; config: StrategyConfig; publishedAt: string };

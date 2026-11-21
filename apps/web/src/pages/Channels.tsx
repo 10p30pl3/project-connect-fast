@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Bot,
   ExternalLink,
+  Link2,
   Pencil,
   Plus,
   Power,
@@ -26,6 +27,7 @@ import { useExperienceMode } from '../lib/experience-mode';
 import { fmtDateTime, fmtMoney } from '../lib/format';
 import type { Connection } from '../lib/types';
 import { ChannelFormModal } from '../components/ChannelFormModal';
+import { MetaEmbeddedSignupModal } from '../components/MetaEmbeddedSignupCard';
 import { SetupIndicator, useTelephonySetupStatus } from '../components/TelephonySetupGuide';
 import {
   Badge,
@@ -105,6 +107,7 @@ export function ChannelsPage() {
   const [deletingConn, setDeletingConn] = useState<Connection | null>(null);
   const [agentFor, setAgentFor] = useState<Connection | null>(null);
   const [openNew, setOpenNew] = useState(false);
+  const [openMetaSignup, setOpenMetaSignup] = useState(false);
 
   const deleteConnM = useMutation({
     mutationFn: (id: string) => del<{ deleted: boolean; id: string }>(`/connections/${id}`),
@@ -165,9 +168,18 @@ export function ChannelsPage() {
             <SetupIndicator />
             <ViewModeToggle value={viewMode} onChange={handleViewModeChange} />
             {canEdit && (
-              <Button variant="primary" icon={<Plus className="size-4" aria-hidden />} onClick={() => setOpenNew(true)}>
-                Novo canal
-              </Button>
+              <>
+                <Button
+                  variant="secondary"
+                  icon={<Link2 className="size-4 text-emerald-600" aria-hidden />}
+                  onClick={() => setOpenMetaSignup(true)}
+                >
+                  Conectar Meta
+                </Button>
+                <Button variant="primary" icon={<Plus className="size-4" aria-hidden />} onClick={() => setOpenNew(true)}>
+                  Novo canal
+                </Button>
+              </>
             )}
           </div>
         }
@@ -216,6 +228,12 @@ export function ChannelsPage() {
                         <Badge tone="amber">Sandbox</Badge>
                       ) : (
                         <Badge tone="blue">{c.provider}</Badge>
+                      )}
+                      {c.metaOnboarding?.coexistenceEnabled && (
+                        <Badge tone="green">Coexistence</Badge>
+                      )}
+                      {c.metaOnboarding?.callingEnabled && (
+                        <Badge tone="brand">WhatsApp Calling</Badge>
                       )}
                       {canEdit ? (
                         <button
@@ -694,6 +712,13 @@ export function ChannelsPage() {
           isSuper={isSuper}
           tenants={tenantsQ.data?.tenants ?? []}
           onClose={() => setOpenNew(false)}
+        />
+      )}
+      {openMetaSignup && (
+        <MetaEmbeddedSignupModal
+          open
+          tenants={tenantsQ.data?.tenants ?? []}
+          onClose={() => setOpenMetaSignup(false)}
         />
       )}
       {agentFor && (

@@ -1656,6 +1656,75 @@ export function defaultOpenAiModel(engine: string | undefined | null): string {
   return engine === 'openai_live' ? OPENAI_ENGINE_MODELS.openai_live.default : OPENAI_ENGINE_MODELS.openai.default;
 }
 
+// ---------------------------------------------------------------------------
+// Meta WhatsApp Embedded Signup (Coexistence + WhatsApp Business Calling)
+// ---------------------------------------------------------------------------
+export const META_EMBEDDED_SIGNUP_EVENTS = [
+  'FINISH',
+  'FINISH_ONLY_WABA',
+  'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+] as const;
+export type MetaEmbeddedSignupEvent = (typeof META_EMBEDDED_SIGNUP_EVENTS)[number];
+
+export const MetaOnboardingMetadataSchema = z.object({
+  source: z.enum(['EMBEDDED_SIGNUP', 'MANUAL']).default('EMBEDDED_SIGNUP'),
+  eventType: z.string().nullable().optional(),
+  businessId: z.string().nullable().optional(),
+  displayPhoneNumber: z.string().nullable().optional(),
+  verifiedName: z.string().nullable().optional(),
+  coexistenceEnabled: z.boolean().default(false),
+  coexistenceStatus: z.enum(['ACTIVE', 'NOT_APPLICABLE', 'PENDING_SYNC']).default('NOT_APPLICABLE'),
+  callingEnabled: z.boolean().default(false),
+  callingStatus: z.enum(['ENABLED', 'DISABLED', 'ERROR', 'UNKNOWN']).default('UNKNOWN'),
+  callingLastError: z.string().nullable().optional(),
+  webhookSubscribed: z.boolean().default(false),
+  webhookFields: z.array(z.string()).optional(),
+  smbContactsSyncStatus: z.enum(['REQUESTED', 'FAILED', 'NOT_REQUESTED']).optional(),
+  smbHistorySyncStatus: z.enum(['REQUESTED', 'FAILED', 'NOT_REQUESTED']).optional(),
+  connectedAt: z.string().nullable().optional(),
+});
+export type MetaOnboardingMetadata = z.infer<typeof MetaOnboardingMetadataSchema>;
+
+export const MetaEmbeddedSignupConfigSchema = z.object({
+  configured: z.boolean(),
+  missingEnv: z.array(z.string()),
+  appId: z.string().nullable(),
+  configId: z.string().nullable(),
+  graphVersion: z.string(),
+  coexistenceSupported: z.boolean(),
+  callingSupported: z.boolean(),
+});
+export type MetaEmbeddedSignupConfig = z.infer<typeof MetaEmbeddedSignupConfigSchema>;
+
+export const MetaEmbeddedSignupExchangeSchema = z.object({
+  code: z.string().min(1, 'Código OAuth da Meta é obrigatório').max(4096),
+  wabaId: z.string().min(1).max(80).optional(),
+  phoneNumberId: z.string().min(1).max(80).optional(),
+  businessId: z.string().max(80).optional(),
+  eventType: z.enum(META_EMBEDDED_SIGNUP_EVENTS).optional(),
+  connectionId: z.string().uuid().optional(),
+  channelType: z.enum(['WEBRTC', 'WHATSAPP']).default('WEBRTC'),
+  name: z.string().min(1).max(100).optional(),
+  tenantId: z.string().max(120).nullable().optional(),
+  enableCoexistence: z.boolean().default(true),
+  enableCalling: z.boolean().default(true),
+  syncCoexistenceData: z.boolean().default(true),
+  callIconVisibility: z.enum(['DEFAULT', 'DISABLE_ALL']).default('DEFAULT'),
+  callbackPermissionStatus: z.enum(['ENABLED', 'DISABLED']).default('ENABLED'),
+});
+export type MetaEmbeddedSignupExchange = z.infer<typeof MetaEmbeddedSignupExchangeSchema>;
+
+export const MetaCallingSettingsUpdateSchema = z.object({
+  status: z.enum(['ENABLED', 'DISABLED']),
+  callIconVisibility: z.enum(['DEFAULT', 'DISABLE_ALL']).default('DEFAULT'),
+  callbackPermissionStatus: z.enum(['ENABLED', 'DISABLED']).default('ENABLED'),
+});
+export type MetaCallingSettingsUpdate = z.infer<typeof MetaCallingSettingsUpdateSchema>;
+
+export const MetaCoexistenceSyncRequestSchema = z.object({
+  syncTypes: z.array(z.enum(['smb_app_state_sync', 'history'])).min(1).default(['smb_app_state_sync', 'history']),
+});
+export type MetaCoexistenceSyncRequest = z.infer<typeof MetaCoexistenceSyncRequestSchema>;
 export * from './pme-templates.js';
 
 

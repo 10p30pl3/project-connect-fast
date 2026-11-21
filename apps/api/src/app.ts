@@ -24,6 +24,7 @@ import { aiRoutes } from './modules/ai.js';
 import { voiceAgentRoutes } from './modules/voice-agent.js';
 import { telephonyPublicRoutes, telephonyRoutes } from './modules/telephony.js';
 import { whatsappCallingRoutes } from './modules/whatsapp-calling.js';
+import { metaEmbeddedSignupRoutes } from './modules/meta-embedded-signup.js';
 import { billingPublicRoutes, billingRoutes } from './modules/billing.js';
 import { pmeRoutes } from './modules/pme.js';
 import { pmeWebhookRoutes } from './modules/pme-webhooks.js';
@@ -174,6 +175,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
         await aiRoutes(p);
         await voiceAgentRoutes(p);
         await telephonyRoutes(p);
+        await metaEmbeddedSignupRoutes(p);
         await billingRoutes(p);
         await pmeRoutes(p);
         await agencyRoutes(p);

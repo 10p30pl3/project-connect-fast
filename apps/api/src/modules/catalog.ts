@@ -21,6 +21,7 @@ import { actor, requireRoles, CAN } from '../auth/context.js';
 import { isSuperAdminRole } from '@voll/shared';
 import { badRequest, conflict, forbidden, notFound, parse, unprocessable } from '../lib/problem.js';
 import { audit } from '../lib/audit.js';
+import { decryptSecret } from '../lib/crypto.js';
 import { DEFAULT_SIMULATION } from '../connectors/simulated.js';
 
 function isRealSecret(value?: string | null): value is string {
@@ -100,7 +101,7 @@ function sanitizeTechnicalForDto(technical?: Record<string, any> | null) {
   return Object.keys(out).length ? out : null;
 }
 
-function connectionDto(r: any, isSuper = false) {
+export function connectionDto(r: any, isSuper = false) {
   const cfg = r.config ?? {};
   const isWebRtc = r.channel_type === 'WEBRTC' || r.provider === 'WEBRTC_NATIVE';
   const isWhatsapp = r.channel_type === 'WHATSAPP';
@@ -139,8 +140,9 @@ function connectionDto(r: any, isSuper = false) {
           whatsappVerifyToken: cfg.whatsappVerifyToken ?? null,
           hasWhatsappAppSecret: Boolean(cfg.whatsappAppSecret),
           hasWhatsappAccessToken: Boolean(cfg.whatsappAccessToken),
-          whatsappAppSecretMasked: maskSecret(cfg.whatsappAppSecret),
-          whatsappAccessTokenMasked: maskSecret(cfg.whatsappAccessToken),
+          whatsappAppSecretMasked: maskSecret(decryptSecret(cfg.whatsappAppSecret)),
+          whatsappAccessTokenMasked: maskSecret(decryptSecret(cfg.whatsappAccessToken)),
+          metaOnboarding: cfg.metaOnboarding ?? null,
         }
       : {}),
   };

@@ -14,6 +14,7 @@ import {
 import { ApiError, errorMessage, patch, post, get } from '../lib/api';
 import { useExperienceMode } from '../lib/experience-mode';
 import type { Connection, ConnectionTestResult, Simulation, Tabulation } from '../lib/types';
+import { MetaEmbeddedSignupCard } from './MetaEmbeddedSignupCard';
 import { Alert, Badge, Button, Checkbox, Field, Input, Modal, Select, useToast } from './ui';
 
 type Props = {
@@ -51,7 +52,9 @@ function parseAllowedOriginsInput(raw: string): string[] {
 }
 
 export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }: Props) {
-  const isEdit = Boolean(connection);
+  const [createdConnection, setCreatedConnection] = useState<Connection | null>(null);
+  const activeConnection = connection ?? createdConnection;
+  const isEdit = Boolean(activeConnection);
   const qc = useQueryClient();
   const toast = useToast();
   const { isAtLeast } = useExperienceMode();
@@ -255,8 +258,8 @@ export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }
         authToken: authToken.trim() || null,
         technical: buildTechnicalPayload(),
       };
-      return isEdit && connection
-        ? post<ConnectionTestResult>(`/connections/${connection.id}/test`, payload)
+      return isEdit && activeConnection
+        ? post<ConnectionTestResult>(`/connections/${activeConnection.id}/test`, payload)
         : post<ConnectionTestResult>('/connections/test', payload);
     },
     onSuccess: (res) => {
@@ -268,8 +271,8 @@ export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }
 
   const saveM = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
-      isEdit && connection
-        ? patch<Connection>(`/connections/${connection.id}`, payload)
+      isEdit && activeConnection
+        ? patch<Connection>(`/connections/${activeConnection.id}`, payload)
         : post<Connection>('/connections', payload),
     onSuccess: () => {
       toast('success', isEdit ? 'Canal atualizado com sucesso.' : 'Canal cadastrado com sucesso.');
@@ -436,6 +439,24 @@ export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }
             </div>
           )}
         </div>
+
+        {/* Meta Embedded Signup (Calling + Coexistence) para canais WHATSAPP e WEBRTC */}
+        {(channelType === 'WHATSAPP' || (isWebRtc && webrtcMode !== 'WEB')) && (
+          <MetaEmbeddedSignupCard
+            connection={activeConnection}
+            channelType={isWebRtc ? 'WEBRTC' : 'WHATSAPP'}
+            channelName={name}
+            tenantId={isWebRtc ? tenantId || null : undefined}
+            onConnected={(res) => {
+              const c = res.connection;
+              if (!connection) setCreatedConnection(c);
+              if (c.whatsappPhoneNumberId) setWhatsappPhoneNumberId(c.whatsappPhoneNumberId);
+              if (c.whatsappBusinessAccountId) setWhatsappBusinessAccountId(c.whatsappBusinessAccountId);
+              if (c.whatsappVerifyToken) setWhatsappVerifyToken(c.whatsappVerifyToken);
+              if (c.name && !isEdit) setName(c.name);
+            }}
+          />
+        )}
 
         {/* Bloco 2: Configurações Avançadas & Endereços Técnicos (Revelação Progressiva 2A) */}
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
