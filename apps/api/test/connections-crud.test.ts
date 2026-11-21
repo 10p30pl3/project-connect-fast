@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { makeApp, resetDb } from './helpers.js';
+import { login, makeApp, resetDb } from './helpers.js';
 
 describe('CRUD unificado de Canais e Preservação de Segredos (008)', () => {
   beforeEach(async () => {
@@ -9,9 +9,11 @@ describe('CRUD unificado de Canais e Preservação de Segredos (008)', () => {
   it('cria canal com configurações básicas e avançadas, atualiza preservando segredos e testa conectividade', async () => {
     const app = await makeApp();
     try {
+      const cookie = await login(app);
       const created = await app.inject({
         method: 'POST',
         url: '/api/connections',
+        headers: { cookie },
         payload: {
           name: 'WhatsApp Oficial Vendas',
           channelType: 'WHATSAPP',
@@ -42,6 +44,7 @@ describe('CRUD unificado de Canais e Preservação de Segredos (008)', () => {
       const patched = await app.inject({
         method: 'PATCH',
         url: `/api/connections/${createdBody.id}`,
+        headers: { cookie },
         payload: {
           name: 'WhatsApp Oficial Vendas v2',
           authToken: '••••1234',
@@ -66,6 +69,7 @@ describe('CRUD unificado de Canais e Preservação de Segredos (008)', () => {
       const tested = await app.inject({
         method: 'POST',
         url: `/api/connections/${createdBody.id}/test`,
+        headers: { cookie },
         payload: {},
       });
       expect(tested.statusCode).toBe(200);
@@ -75,6 +79,7 @@ describe('CRUD unificado de Canais e Preservação de Segredos (008)', () => {
       const deleted = await app.inject({
         method: 'DELETE',
         url: `/api/connections/${createdBody.id}`,
+        headers: { cookie },
       });
       expect(deleted.statusCode).toBe(200);
       expect(deleted.json().deleted).toBe(true);

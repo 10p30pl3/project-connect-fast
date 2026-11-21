@@ -365,7 +365,7 @@ function applyWebRtcConfigFields(
       const ins = await one(
         c,
         `INSERT INTO connections (workspace_id, name, channel_type, provider, config, webhook_secret, tariff, tariff_updated_at, active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 IS NOT NULL THEN now() ELSE null END, $8)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7::numeric IS NOT NULL THEN now() ELSE null END, $8)
          RETURNING *`,
         [
           a.workspaceId,

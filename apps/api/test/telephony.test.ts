@@ -45,7 +45,8 @@ describe('telefonia (proxy do gateway de voz)', () => {
     const calls: any[] = [];
     globalThis.fetch = vi.fn(async (url: any, init: any) => {
       calls.push({ url: String(url), init });
-      return { ok: true, status: 200, json: async () => ({ count: 1, calls: [{ callId: 'c1' }] }) } as any;
+      const payload = { count: 1, calls: [{ callId: 'c1' }] };
+      return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) } as any;
     }) as any;
     const r = await a.get('/telephony/calls');
     expect(r.status).toBe(200);
@@ -67,7 +68,10 @@ describe('telefonia (proxy do gateway de voz)', () => {
 
   it('encerrar chamada exige perfil de operação e fica auditado', async () => {
     await configureGateway();
-    globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, command: 'hangup' }) })) as any;
+    globalThis.fetch = vi.fn(async () => {
+      const payload = { ok: true, command: 'hangup' };
+      return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) } as any;
+    }) as any;
     const analyst = api(app, await login(app, 'analista@voll.local'));
     expect((await analyst.post('/telephony/calls/c1/hangup', { reason: 'teste' })).status).toBe(403);
     const r = await a.post('/telephony/calls/c1/hangup', { reason: 'Cliente pediu' });

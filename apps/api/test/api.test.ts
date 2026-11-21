@@ -39,7 +39,7 @@ describe('autenticação e perfis', () => {
     expect(r.statusCode).toBe(401);
     expect(r.headers['content-type']).toMatch(/problem\+json/);
     const me = await a.get('/auth/me');
-    expect(me.body.role).toBe('ADMIN');
+    expect(me.body.role).toBe('SUPER_ADMIN');
     expect(me.body.workspace.timezone).toBe('America/Sao_Paulo');
   });
 

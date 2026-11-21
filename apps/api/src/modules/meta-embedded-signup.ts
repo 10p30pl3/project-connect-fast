@@ -287,8 +287,7 @@ export async function metaEmbeddedSignupRoutes(app: FastifyInstance) {
         `UPDATE connections
             SET name = $3,
                 active = true,
-                config = $4,
-                updated_at = now()
+                config = $4
           WHERE id = $1 AND workspace_id = $2
           RETURNING *`,
         [existingConn.id, req.user.ws, targetName, nextConfig],
@@ -435,7 +434,7 @@ export async function metaEmbeddedSignupRoutes(app: FastifyInstance) {
 
     savedConn = await one(
       db,
-      `UPDATE connections SET config = $2, updated_at = now() WHERE id = $1 RETURNING *`,
+      `UPDATE connections SET config = $2 WHERE id = $1 RETURNING *`,
       [savedConn.id, finalConfig],
     );
 
@@ -515,7 +514,7 @@ export async function metaEmbeddedSignupRoutes(app: FastifyInstance) {
           callingStatus: 'ERROR',
           callingLastError: callingRes.errorMessage ?? 'Erro ao atualizar configurações de Calling na Meta.',
         };
-        await db.query(`UPDATE connections SET config = $2, updated_at = now() WHERE id = $1`, [
+        await db.query(`UPDATE connections SET config = $2 WHERE id = $1`, [
           conn.id,
           { ...conn.config, metaOnboarding: failedMeta },
         ]);
@@ -530,7 +529,7 @@ export async function metaEmbeddedSignupRoutes(app: FastifyInstance) {
       };
       const updated = await one(
         db,
-        `UPDATE connections SET config = $2, updated_at = now() WHERE id = $1 RETURNING *`,
+        `UPDATE connections SET config = $2 WHERE id = $1 RETURNING *`,
         [conn.id, { ...conn.config, metaOnboarding: updatedMeta }],
       );
 
@@ -607,7 +606,7 @@ export async function metaEmbeddedSignupRoutes(app: FastifyInstance) {
 
       const updated = await one(
         db,
-        `UPDATE connections SET config = $2, updated_at = now() WHERE id = $1 RETURNING *`,
+        `UPDATE connections SET config = $2 WHERE id = $1 RETURNING *`,
         [conn.id, { ...conn.config, metaOnboarding: prevMeta }],
       );
 

@@ -170,10 +170,12 @@ export function WebRtcDemoPage() {
     | { kind: 'limited'; message: string; ctaUrl: string }
   >({ kind: 'idle' });
 
+  const mountedRef = useRef<VollVoiceWidgetInstance | null>(null);
+
   useEffect(() => {
     if (demoState.kind !== 'live') return;
     if (demoState.remainingSec <= 0) {
-      cleanupMountedWidget(mountedWidgetRef);
+      cleanupMountedWidget(mountedRef);
       setDemoState({ kind: 'ended', ctaUrl: demoState.ctaUrl });
       return;
     }
@@ -222,15 +224,13 @@ export function WebRtcDemoPage() {
         remainingToday: json.remainingTodayForIp ?? 0,
         ctaUrl: json.ctaUrl || '/login?signup=pme-trial',
       });
-      mountedWidgetRef.current?.open?.();
+      mountedRef.current?.open?.();
     } catch {
       toast('error', 'Falha de conexão ao iniciar demonstração.');
     } finally {
       setDemoLoading(false);
     }
   }
-
-  const mountedRef = useRef<VollVoiceWidgetInstance | null>(null);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const hasMicSupport =

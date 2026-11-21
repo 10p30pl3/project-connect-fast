@@ -196,19 +196,21 @@ export function PmeBillingPanel() {
         >
           <form onSubmit={handleCreateChild} className="mb-4 grid gap-3 md:grid-cols-5">
             <Field label="Nome do Cliente PME">
-              <Input value={childName} onChange={(e) => setChildName(e.target.value)} placeholder="Ex.: Clínica Vida" required />
+              {(ids) => <Input id={ids.id} value={childName} onChange={(e) => setChildName(e.target.value)} placeholder="Ex.: Clínica Vida" required />}
             </Field>
             <Field label="Teto (min/mês)">
-              <Input type="number" min={0} value={childCap} onChange={(e) => setChildCap(e.target.value)} />
+              {(ids) => <Input id={ids.id} type="number" min={0} value={childCap} onChange={(e) => setChildCap(e.target.value)} />}
             </Field>
             <Field label="Simultâneas">
-              <Input type="number" min={1} value={childConc} onChange={(e) => setChildConc(e.target.value)} />
+              {(ids) => <Input id={ids.id} type="number" min={1} value={childConc} onChange={(e) => setChildConc(e.target.value)} />}
             </Field>
             <Field label="BYOK">
-              <label className="flex items-center gap-2 pt-2 text-xs text-slate-700">
-                <input type="checkbox" checked={childByok} onChange={(e) => setChildByok(e.target.checked)} />
-                Chaves próprias
-              </label>
+              {(ids) => (
+                <label className="flex items-center gap-2 pt-2 text-xs text-slate-700">
+                  <input id={ids.id} type="checkbox" checked={childByok} onChange={(e) => setChildByok(e.target.checked)} />
+                  Chaves próprias
+                </label>
+              )}
             </Field>
             <div className="flex items-end">
               <Button type="submit" size="sm" disabled={busyKey === 'agency:create'} className="w-full">

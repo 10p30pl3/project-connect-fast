@@ -178,6 +178,9 @@ describe('canal WEBRTC (visibilidade, widget público e WhatsApp Calling)', () =
     // Sucesso + ICE + DELETE com controlToken
     const gwCalls: any[] = [];
     globalThis.fetch = vi.fn(async (url: any, init: any) => {
+      if (String(url).endsWith('/v1/routes')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ routes: [] }) } as any;
+      }
       gwCalls.push({ url: String(url), method: init?.method ?? 'GET', headers: init?.headers, body: init?.body ? JSON.parse(init.body) : null });
       if (String(url).endsWith('/v1/webrtc/offer')) {
         return {
@@ -305,6 +308,9 @@ describe('canal WEBRTC (visibilidade, widget público e WhatsApp Calling)', () =
     const externalCalls: any[] = [];
     globalThis.fetch = vi.fn(async (url: any, init: any) => {
       const target = String(url);
+      if (target.endsWith('/v1/routes')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ routes: [] }) } as any;
+      }
       const parsedBody = init?.body ? JSON.parse(init.body) : null;
       externalCalls.push({ url: target, method: init?.method ?? 'GET', headers: init?.headers, body: parsedBody });
       if (target === 'http://gateway.test:8090/v1/webrtc/offer') {

@@ -192,12 +192,15 @@ export function PmeQuickStartWizard({ onSwitchToFullWizard }: { onSwitchToFullWi
             required
             tooltip="Nome falado pela IA ao se apresentar na ligação (ex.: Clínica Sorriso Pleno)."
           >
-            <Input
-              value={companyName}
-              onChange={(e) => setCompanyName(e.target.value)}
-              placeholder="Ex.: Clínica Sorriso Pleno"
-              required
-            />
+            {(ids) => (
+              <Input
+                id={ids.id}
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="Ex.: Clínica Sorriso Pleno"
+                required
+              />
+            )}
           </Field>
 
           <Field
@@ -205,74 +208,88 @@ export function PmeQuickStartWizard({ onSwitchToFullWizard }: { onSwitchToFullWi
             required
             tooltip="Motivo principal do contato (ex.: Confirmação de consulta odontológica ou Condição especial de renovação)."
           >
-            <Input
-              value={offerDetails}
-              onChange={(e) => setOfferDetails(e.target.value)}
-              placeholder="Ex.: Confirmação de consulta e reagendamento"
-              required
-            />
+            {(ids) => (
+              <Input
+                id={ids.id}
+                value={offerDetails}
+                onChange={(e) => setOfferDetails(e.target.value)}
+                placeholder="Ex.: Confirmação de consulta e reagendamento"
+                required
+              />
+            )}
           </Field>
 
           <Field
             label="Horário Comercial"
             tooltip="Por padrão, respeitamos seg–sex 08h–20h e sáb 08h–14h (fuso de Brasília) para proteção Procon/Anatel."
           >
-            <Input
-              value={operatingHoursLabel}
-              onChange={(e) => setOperatingHoursLabel(e.target.value)}
-            />
+            {(ids) => (
+              <Input
+                id={ids.id}
+                value={operatingHoursLabel}
+                onChange={(e) => setOperatingHoursLabel(e.target.value)}
+              />
+            )}
           </Field>
 
           <Field
             label="Velocidade de Disparo"
             tooltip={`Define quantas ligações simultâneas a campanha usa dentro do teto do plano (até ${data?.maxConcurrentCalls ?? 2} simultâneas).`}
           >
-            <div className="grid grid-cols-3 gap-2">
-              {([
-                ['CALM', 'Calma'],
-                ['BALANCED', 'Equilibrada'],
-                ['FAST', 'Rápida'],
-              ] as const).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setSpeedProfile(val)}
-                  className={`rounded-lg border px-3 py-2 text-xs font-medium transition ${
-                    speedProfile === val
-                      ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            {(ids) => (
+              <div id={ids.id} className="grid grid-cols-3 gap-2">
+                {([
+                  ['CALM', 'Calma'],
+                  ['BALANCED', 'Equilibrada'],
+                  ['FAST', 'Rápida'],
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setSpeedProfile(val)}
+                    className={`rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                      speedProfile === val
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </Field>
 
           <Field
             label="Webhook Pós-Chamada / WhatsApp (opcional)"
             tooltip="URL do n8n, Make ou CRM para receber o resumo da ligação e disparar a mensagem de continuidade no WhatsApp."
           >
-            <Input
-              value={outboundWebhookUrl}
-              onChange={(e) => setOutboundWebhookUrl(e.target.value)}
-              placeholder="https://n8n.suaempresa.com/webhook/pos-chamada"
-            />
+            {(ids) => (
+              <Input
+                id={ids.id}
+                value={outboundWebhookUrl}
+                onChange={(e) => setOutboundWebhookUrl(e.target.value)}
+                placeholder="https://n8n.suaempresa.com/webhook/pos-chamada"
+              />
+            )}
           </Field>
 
           <Field
             label="Speed-to-Lead 24h (opcional)"
             tooltip="Por padrão, leads recebidos fora do horário comercial aguardam a próxima janela útil. Ative apenas se desejar ligar 24h sob sua responsabilidade."
           >
-            <label className="flex cursor-pointer items-center gap-2 pt-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={allowSpeedToLead24h}
-                onChange={(e) => setAllowSpeedToLead24h(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-              />
-              Permitir retorno imediato 24h para leads via Webhook
-            </label>
+            {(ids) => (
+              <label className="flex cursor-pointer items-center gap-2 pt-2 text-xs text-slate-700">
+                <input
+                  id={ids.id}
+                  type="checkbox"
+                  checked={allowSpeedToLead24h}
+                  onChange={(e) => setAllowSpeedToLead24h(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                />
+                Permitir retorno imediato 24h para leads via Webhook
+              </label>
+            )}
           </Field>
         </div>
       </Card>

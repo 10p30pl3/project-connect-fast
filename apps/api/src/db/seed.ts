@@ -138,6 +138,7 @@ export function sampleCsv(n = 1000): string {
 async function ensureUser(
   c: Client,
   orgId: string,
+  wsId: string,
   email: string,
   name: string,
   role: string,
@@ -149,19 +150,28 @@ async function ensureUser(
     `SELECT id, global_role FROM users WHERE lower(email)=lower($1)`,
     [email],
   );
+  let userId: string;
   if (u) {
     if (globalRole && !u.global_role) {
       await c.query(`UPDATE users SET global_role=$2::user_role WHERE id=$1`, [u.id, globalRole]);
     }
-    return u.id;
+    userId = u.id;
+  } else {
+    const hash = await bcrypt.hash(password, 10);
+    userId = (await one(
+      c,
+      `INSERT INTO users (organization_id, email, name, password_hash, role, global_role)
+       VALUES ($1,$2,$3,$4,$5,$6::user_role) RETURNING id`,
+      [orgId, email, name, hash, role, globalRole],
+    ))!.id;
   }
-  const hash = await bcrypt.hash(password, 10);
-  return (await one(
-    c,
-    `INSERT INTO users (organization_id, email, name, password_hash, role, global_role)
-     VALUES ($1,$2,$3,$4,$5,$6::user_role) RETURNING id`,
-    [orgId, email, name, hash, role, globalRole],
-  ))!.id;
+  await c.query(
+    `INSERT INTO user_workspaces (user_id, workspace_id, role)
+     VALUES ($1, $2, $3::user_role)
+     ON CONFLICT (user_id, workspace_id) DO NOTHING`,
+    [userId, wsId, role],
+  );
+  return userId;
 }
 
 const DEMO = process.env.SEED_DEMO !== 'false';
@@ -204,6 +214,7 @@ export async function seed(opts: { withSampleMailing?: boolean; workspaceId?: st
     const adminId = await ensureUser(
       c,
       orgId,
+      wsId,
       config.seedAdminEmail,
       'Administrador Voll',
       'ADMIN',
@@ -212,11 +223,11 @@ export async function seed(opts: { withSampleMailing?: boolean; workspaceId?: st
     );
     // usuários de demonstração (senha conhecida): desligados em produção com SEED_DEMO=false
     if (DEMO) {
-      await ensureUser(c, orgId, 'ricardo@vollsolutions.com.br', 'Ricardo (Voll Solutions)', 'ADMIN', 'Voll@2026');
-      await ensureUser(c, orgId, 'gestor@voll.local', 'Gestora Exemplo', 'MANAGER', 'Voll@2026');
-      await ensureUser(c, orgId, 'supervisor@voll.local', 'Supervisor Exemplo', 'SUPERVISOR', 'Voll@2026');
-      await ensureUser(c, orgId, 'operador@voll.local', 'Operador Exemplo', 'OPERATOR', 'Voll@2026');
-      await ensureUser(c, orgId, 'analista@voll.local', 'Analista Exemplo', 'ANALYST', 'Voll@2026');
+      await ensureUser(c, orgId, wsId, 'ricardo@vollsolutions.com.br', 'Ricardo (Voll Solutions)', 'ADMIN', 'Voll@2026');
+      await ensureUser(c, orgId, wsId, 'gestor@voll.local', 'Gestora Exemplo', 'MANAGER', 'Voll@2026');
+      await ensureUser(c, orgId, wsId, 'supervisor@voll.local', 'Supervisor Exemplo', 'SUPERVISOR', 'Voll@2026');
+      await ensureUser(c, orgId, wsId, 'operador@voll.local', 'Operador Exemplo', 'OPERATOR', 'Voll@2026');
+      await ensureUser(c, orgId, wsId, 'analista@voll.local', 'Analista Exemplo', 'ANALYST', 'Voll@2026');
     }
 
     for (const t of TABULATIONS) {
