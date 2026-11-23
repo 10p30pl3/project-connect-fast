@@ -118,7 +118,30 @@ function checkOrderAgainstTenant(order, tenant) {
 function redactTenant(t) {
   if (!t) return t;
   const mask = (k) => (k ? `${String(k).slice(0, 7)}...${String(k).slice(-4)}` : null);
-  return { ...t, openaiApiKey: mask(t.openaiApiKey), elevenlabsApiKey: mask(t.elevenlabsApiKey) };
+  let pipelineConfig = t.pipelineConfig || null;
+  if (pipelineConfig && typeof pipelineConfig === 'object') {
+    const redactLayer = (layer) => {
+      if (!layer || typeof layer !== 'object') return layer;
+      const copy = { ...layer };
+      const rawKey = typeof copy.apiKey === 'string' ? copy.apiKey.trim() : '';
+      delete copy.apiKey;
+      copy.hasApiKey = Boolean(rawKey);
+      copy.apiKeyMasked = rawKey ? (rawKey.length <= 4 ? '***' : `••••${rawKey.slice(-4)}`) : null;
+      return copy;
+    };
+    pipelineConfig = {
+      ...pipelineConfig,
+      stt: redactLayer(pipelineConfig.stt),
+      llm: redactLayer(pipelineConfig.llm),
+      tts: redactLayer(pipelineConfig.tts),
+    };
+  }
+  return {
+    ...t,
+    openaiApiKey: mask(t.openaiApiKey),
+    elevenlabsApiKey: mask(t.elevenlabsApiKey),
+    ...(pipelineConfig ? { pipelineConfig } : {}),
+  };
 }
 
 module.exports = {

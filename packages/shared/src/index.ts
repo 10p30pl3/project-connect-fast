@@ -992,12 +992,13 @@ export const VoiceAgentSchema = z
   });
 export type VoiceAgent = z.infer<typeof VoiceAgentSchema>;
 
-export const STS_ENGINES = ['openai', 'openai_live', 'elevenlabs'] as const;
+export const STS_ENGINES = ['openai', 'openai_live', 'elevenlabs', 'pipeline'] as const;
 export type StsEngine = (typeof STS_ENGINES)[number];
 export const STS_ENGINE_LABEL: Record<StsEngine, string> = {
   openai: 'OpenAI Realtime',
   openai_live: 'OpenAI Live',
   elevenlabs: 'ElevenLabs STS',
+  pipeline: 'Pipeline Modular (Open Source / Custom)',
 };
 
 /**
@@ -1725,6 +1726,69 @@ export const MetaCoexistenceSyncRequestSchema = z.object({
   syncTypes: z.array(z.enum(['smb_app_state_sync', 'history'])).min(1).default(['smb_app_state_sync', 'history']),
 });
 export type MetaCoexistenceSyncRequest = z.infer<typeof MetaCoexistenceSyncRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Pipeline Modular de Voz (Open Source STT -> LLM -> TTS)
+// ---------------------------------------------------------------------------
+export const PIPELINE_STT_PROVIDERS = ['whisper_local', 'whisper_live', 'deepgram', 'openai_compatible'] as const;
+export type PipelineSttProvider = (typeof PIPELINE_STT_PROVIDERS)[number];
+
+export const PIPELINE_LLM_PROVIDERS = ['openai', 'ollama', 'vllm', 'gemini', 'groq', 'openai_compatible'] as const;
+export type PipelineLlmProvider = (typeof PIPELINE_LLM_PROVIDERS)[number];
+
+export const PIPELINE_TTS_PROVIDERS = ['kokoro', 'piper', 'elevenlabs', 'openai_compatible'] as const;
+export type PipelineTtsProvider = (typeof PIPELINE_TTS_PROVIDERS)[number];
+
+export const PipelineSttConfigSchema = z.object({
+  provider: z.enum(PIPELINE_STT_PROVIDERS).default('whisper_local'),
+  baseUrl: z.string().max(300).optional(),
+  model: z.string().max(120).optional().default('small'),
+  language: z.string().max(20).optional().default('pt-BR'),
+  apiKey: z.string().max(300).optional(),
+});
+export type PipelineSttConfig = z.infer<typeof PipelineSttConfigSchema>;
+
+export const PipelineLlmConfigSchema = z.object({
+  provider: z.enum(PIPELINE_LLM_PROVIDERS).default('openai'),
+  baseUrl: z.string().max(300).optional(),
+  model: z.string().min(1).max(120).default('gpt-4o-mini'),
+  temperature: z.number().min(0).max(1.5).optional().default(0.4),
+  maxTokens: z.number().int().min(32).max(1024).optional().default(220),
+  apiKey: z.string().max(300).optional(),
+});
+export type PipelineLlmConfig = z.infer<typeof PipelineLlmConfigSchema>;
+
+export const PipelineTtsConfigSchema = z.object({
+  provider: z.enum(PIPELINE_TTS_PROVIDERS).default('kokoro'),
+  baseUrl: z.string().max(300).optional(),
+  voiceId: z.string().min(1).max(120).default('pf_dora'),
+  speed: z.number().min(0.5).max(2.0).optional().default(1.0),
+  apiKey: z.string().max(300).optional(),
+});
+export type PipelineTtsConfig = z.infer<typeof PipelineTtsConfigSchema>;
+
+export const VoicePipelineConfigSchema = z.object({
+  stt: PipelineSttConfigSchema.default({ provider: 'whisper_local', model: 'small', language: 'pt-BR' }),
+  llm: PipelineLlmConfigSchema.default({ provider: 'openai', model: 'gpt-4o-mini', temperature: 0.4, maxTokens: 220 }),
+  tts: PipelineTtsConfigSchema.default({ provider: 'kokoro', voiceId: 'pf_dora', speed: 1.0 }),
+  bargeInEnabled: z.boolean().optional().default(true),
+  sentenceMinChars: z.number().int().min(8).max(200).optional().default(18),
+  vadSilenceMs: z.number().int().min(150).max(1500).optional().default(320),
+});
+export type VoicePipelineConfig = z.infer<typeof VoicePipelineConfigSchema>;
+
+export const DEFAULT_MODULAR_PIPELINE_PRESET: VoicePipelineConfig = {
+  stt: { provider: 'whisper_local', model: 'small', language: 'pt-BR' },
+  llm: { provider: 'openai', model: 'gpt-4o-mini', temperature: 0.4, maxTokens: 220 },
+  tts: { provider: 'kokoro', voiceId: 'pf_dora', speed: 1.0 },
+  bargeInEnabled: true,
+  sentenceMinChars: 18,
+  vadSilenceMs: 320,
+};
+
+export const DEFAULT_MODULAR_AGENT_ID = 'pipeline-whisper-kokoro-4omini';
+export const DEFAULT_MODULAR_PIPELINE_PRESET_ID = 'whisper_local+gpt-4o-mini+kokoro_82m';
+
 export * from './pme-templates.js';
 
 

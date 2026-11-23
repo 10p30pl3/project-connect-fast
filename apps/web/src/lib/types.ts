@@ -219,6 +219,7 @@ export type Connection = {
   whatsappAppSecretMasked?: string | null;
   whatsappAccessTokenMasked?: string | null;
   metaOnboarding?: MetaOnboardingMetadata | null;
+  pipelinePreset?: string | null;
 };
 export type { ConnectionTestResult, MetaEmbeddedSignupConfig, MetaOnboardingMetadata, TelephonySetupStatus, TelephonySetupStep, TelephonySetupStepId, TelephonySetupWarning };
 export type JourneyStepView = JourneyStep & { connectionName?: string };

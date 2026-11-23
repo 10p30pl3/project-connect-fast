@@ -1,4 +1,4 @@
-import type { InboundRouteChannelScope, VoiceAgentUsageSummary, VoiceRoutingSource } from '@voll/shared';
+import type { InboundRouteChannelScope, VoiceAgentUsageSummary, VoicePipelineConfig, VoiceRoutingSource } from '@voll/shared';
 import { ApiError, errorMessage } from '../../lib/api';
 import { Alert, Button } from '../../components/ui';
 
@@ -81,7 +81,7 @@ export type RecordingItem = {
   transcriptFile?: string | null;
 };
 
-export type StsEngine = 'openai' | 'openai_live' | 'elevenlabs';
+export type StsEngine = 'openai' | 'openai_live' | 'elevenlabs' | 'pipeline';
 
 export type TenantConfig = {
   id: string;
@@ -91,6 +91,7 @@ export type TenantConfig = {
   instructions?: string;
   greetingInstructions?: string | null;
   stsEngine?: StsEngine | string;
+  pipelineConfig?: VoicePipelineConfig | null;
   openaiPromptId?: string | null;
   voice?: string;
   openaiModel?: string;

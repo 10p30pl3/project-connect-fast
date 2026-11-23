@@ -264,6 +264,79 @@ class AiCostTracker {
       turnsCount: matching.length
     };
   }
+
+  /**
+   * Contabiliza custo separado por camada (STT / LLM / TTS) no Pipeline Modular.
+   * Provedores locais/open source (whisper_local, whisper_live, kokoro, piper, ollama, vllm)
+   * registram custo direto de API externa igual a US$ 0.00.
+   */
+  recordModularPipelineTurn({
+    callId,
+    tenantId = 'default',
+    sttProvider = 'whisper_local',
+    sttDurationSec = 0,
+    llmProvider = 'openai',
+    llmModel = 'gpt-4o-mini',
+    promptTokens = 0,
+    completionTokens = 0,
+    ttsProvider = 'kokoro',
+    ttsCharacters = 0
+  }) {
+    const LOCAL_ZERO_COST = new Set(['whisper_local', 'whisper_live', 'kokoro', 'piper', 'ollama', 'vllm']);
+
+    let sttCost = 0;
+    if (!LOCAL_ZERO_COST.has(String(sttProvider).toLowerCase())) {
+      // Deepgram Nova-2 (~$0.0043/min) ou OpenAI Whisper (~$0.006/min)
+      const perMin = String(sttProvider).toLowerCase() === 'deepgram' ? 0.0043 : 0.006;
+      sttCost = (Number(sttDurationSec || 0) / 60) * perMin;
+    }
+
+    let llmCost = 0;
+    if (!LOCAL_ZERO_COST.has(String(llmProvider).toLowerCase())) {
+      // Padrão gpt-4o-mini ($0.15/1M in, $0.60/1M out)
+      const isMini = /mini|flash|haiku/i.test(String(llmModel || ''));
+      const inRate = isMini ? 0.15 : 2.50;
+      const outRate = isMini ? 0.60 : 10.00;
+      llmCost = ((Number(promptTokens || 0) * inRate) + (Number(completionTokens || 0) * outRate)) / 1_000_000;
+    }
+
+    let ttsCost = 0;
+    if (!LOCAL_ZERO_COST.has(String(ttsProvider).toLowerCase())) {
+      // ElevenLabs Flash (~$0.00015/char) ou OpenAI TTS (~$0.000015/char)
+      const perChar = String(ttsProvider).toLowerCase() === 'elevenlabs' ? 0.00015 : 0.000015;
+      ttsCost = Number(ttsCharacters || 0) * perChar;
+    }
+
+    const total = Number((sttCost + llmCost + ttsCost).toFixed(6));
+    const entry = {
+      timestamp: new Date().toISOString(),
+      callId: callId || `pipe_${Date.now()}`,
+      tenantId,
+      provider: `pipeline:${sttProvider}+${llmProvider}+${ttsProvider}`,
+      model: llmModel,
+      totalTokens: Number(promptTokens || 0) + Number(completionTokens || 0),
+      promptTokens: Number(promptTokens || 0),
+      completionTokens: Number(completionTokens || 0),
+      costUsd: total,
+      breakdown: {
+        stt: Number(sttCost.toFixed(6)),
+        llm: Number(llmCost.toFixed(6)),
+        tts: Number(ttsCost.toFixed(6))
+      }
+    };
+    this.logs.push(entry);
+    if (this.logs.length > 5000) this.logs.shift();
+    try {
+      if (this.logPath) writeJsonList(this.logPath, this.logs);
+    } catch {}
+
+    return {
+      stt: entry.breakdown.stt,
+      llm: entry.breakdown.llm,
+      tts: entry.breakdown.tts,
+      total
+    };
+  }
 }
 
 module.exports = new AiCostTracker();

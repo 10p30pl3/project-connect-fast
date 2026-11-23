@@ -143,8 +143,11 @@ export function connectionDto(r: any, isSuper = false) {
           whatsappAppSecretMasked: maskSecret(decryptSecret(cfg.whatsappAppSecret)),
           whatsappAccessTokenMasked: maskSecret(decryptSecret(cfg.whatsappAccessToken)),
           metaOnboarding: cfg.metaOnboarding ?? null,
+          pipelinePreset: cfg.pipelinePreset ?? null,
         }
-      : {}),
+      : {
+          ...(cfg.pipelinePreset ? { pipelinePreset: cfg.pipelinePreset } : {}),
+        }),
   };
 }
 

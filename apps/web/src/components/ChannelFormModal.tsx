@@ -21,7 +21,7 @@ type Props = {
   open: boolean;
   connection: Connection | null;
   isSuper: boolean;
-  tenants: { id: string; name: string; voice?: string }[];
+  tenants: { id: string; name: string; voice?: string; stsEngine?: string }[];
   onClose: () => void;
 };
 
@@ -407,7 +407,7 @@ export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }
                     <option value="">Sem agente padrão (usa rotas ou padrão do workspace)</option>
                     {tenants.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name} {t.voice ? `(${t.voice})` : ''}
+                        {t.name} {t.stsEngine === 'pipeline' ? '· Pipeline Modular' : ''} {t.voice ? `(${t.voice})` : ''}
                       </option>
                     ))}
                   </Select>

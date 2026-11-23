@@ -8,6 +8,7 @@ coverage/
 apps/web/test-results/
 apps/web/playwright-report/
 services/whisper/models/
+services/tts/models/
 __pycache__/
 *.pyc
 *.bak

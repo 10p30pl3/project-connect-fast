@@ -235,6 +235,13 @@ export function ChannelsPage() {
                       {c.metaOnboarding?.callingEnabled && (
                         <Badge tone="brand">WhatsApp Calling</Badge>
                       )}
+                      {c.pipelinePreset === 'whisper_local+gpt-4o-mini+kokoro_82m' && (
+                        <>
+                          <Badge tone="green">STT: Whisper Local</Badge>
+                          <Badge tone="blue">LLM: gpt-4o-mini</Badge>
+                          <Badge tone="brand">TTS: Kokoro-82M</Badge>
+                        </>
+                      )}
                       {canEdit ? (
                         <button
                           type="button"

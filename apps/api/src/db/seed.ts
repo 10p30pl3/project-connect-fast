@@ -307,6 +307,35 @@ export async function seed(opts: { withSampleMailing?: boolean; workspaceId?: st
       ))!.id as string;
     })();
 
+    // Canal Modular Padrão Exemplo (Whisper Local + Kokoro-82M + GPT-4o mini) — idempotente
+    await (async () => {
+      const exampleName = 'Canal Modular Exemplo · Whisper + Kokoro-82M + GPT-4o mini';
+      const ex = await one(
+        c,
+        `SELECT id FROM connections WHERE workspace_id=$1 AND name=$2`,
+        [wsId, exampleName],
+      );
+      if (ex) return ex.id as string;
+      return (await one(
+        c,
+        `INSERT INTO connections (workspace_id, name, channel_type, provider, config, webhook_secret, tariff, tariff_updated_at, active)
+         VALUES ($1, $2, 'WEBRTC', 'WEBRTC_NATIVE', $3, $4, NULL, NULL, true) RETURNING id`,
+        [
+          wsId,
+          exampleName,
+          JSON.stringify({
+            webrtcMode: 'BOTH',
+            publicWidgetKey: `wrtc_${randomBytes(16).toString('hex')}`,
+            allowedOrigins: [],
+            whatsappVerifyToken: `wtok_${randomBytes(16).toString('hex')}`,
+            tenantId: 'pipeline-whisper-kokoro-4omini',
+            pipelinePreset: 'whisper_local+gpt-4o-mini+kokoro_82m',
+          }),
+          randomBytes(24).toString('hex'),
+        ],
+      ))!.id as string;
+    })();
+
     const whatsapp = await conn('WhatsApp simulado', 'WHATSAPP', 0.05, {
       READ_NO_REPLY: 4, REPLIED: 2, CONVERSION: 1, OPT_OUT: 0.3, RESULT_UNKNOWN: 0.3,
     });

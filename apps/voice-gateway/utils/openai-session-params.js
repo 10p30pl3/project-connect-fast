@@ -1,6 +1,6 @@
 'use strict';
 
-const VALID_ENGINES = new Set(['openai', 'openai_live', 'elevenlabs']);
+const VALID_ENGINES = new Set(['openai', 'openai_live', 'elevenlabs', 'pipeline']);
 
 function normalizeStsEngine(raw, fallback = 'openai') {
   const val = String(raw || '').trim().toLowerCase();

@@ -1790,6 +1790,41 @@ function createApiRouter({ activeBridges, tenantManager, fsPool, whisperPool, me
     // -----------------------------------------------------------------------
     // 5. GESTÃO DE TENANTS (/v1/tenants)
     // -----------------------------------------------------------------------
+    if (req.method === 'POST' && cleanPath === '/v1/tenants/pipeline-health') {
+      try {
+        const { createSttAdapter } = require('../media/pipeline/stt-adapters');
+        const { createLlmAdapter } = require('../media/pipeline/llm-adapter');
+        const { createTtsAdapter } = require('../media/pipeline/tts-adapters');
+        const tenant = body?.tenantId ? tenantManager.tenants.get(String(body.tenantId)) : null;
+        const pc = body?.pipelineConfig || tenant?.pipelineConfig || tenantManager.getDefaultPipelineConfig();
+        const safeCheck = async (adapter, label) => {
+          const started = Date.now();
+          try {
+            return await adapter.checkHealth();
+          } catch (err) {
+            return {
+              ok: false,
+              provider: adapter.provider || label,
+              latencyMs: Date.now() - started,
+              details: err instanceof Error ? err.message : String(err),
+            };
+          }
+        };
+        const [stt, llm, tts] = await Promise.all([
+          safeCheck(createSttAdapter(pc.stt || {}), 'stt'),
+          safeCheck(createLlmAdapter(pc.llm || {}, tenant || {}), 'llm'),
+          safeCheck(createTtsAdapter(pc.tts || {}, tenant || {}), 'tts'),
+        ]);
+        sendJson(res, 200, {
+          ok: Boolean(stt.ok && llm.ok && tts.ok),
+          layers: { stt, llm, tts },
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: 'pipeline_health_error', message: err.message });
+      }
+      return true;
+    }
+
     if (req.method === 'GET' && cleanPath === '/v1/tenants') {
       sendJson(res, 200, {
         count: tenantManager.tenants.size,

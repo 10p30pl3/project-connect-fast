@@ -42,6 +42,7 @@ const ExtensionManager = require('./utils/extension-manager');
 const { createApiRouter } = require('./utils/api-router');
 const aiProviderManager = require('./utils/ai-provider-manager');
 const ElevenLabsS2SBridge = require('./media/elevenlabs-s2s-bridge');
+const { ModularPipelineBridge } = require('./media/pipeline/modular-pipeline-bridge');
 const { sendVollPlanWebhook } = require('./utils/voll-webhook');
 const { buildConnectorEvent } = require('./utils/voll-contract');
 const { buildOpenAiSessionUpdate, normalizeStsEngine } = require('./utils/openai-session-params');
@@ -50,6 +51,9 @@ function createAiBridge(tenant, sipHeaders) {
   const engine = normalizeStsEngine(tenant?.stsEngine);
   if (engine === 'elevenlabs') {
     return new ElevenLabsS2SBridge(tenant, sipHeaders, { callHistoryManager });
+  }
+  if (engine === 'pipeline') {
+    return new ModularPipelineBridge(tenant, sipHeaders, { callHistoryManager });
   }
   return new OpenAIS2SBridge(tenant, sipHeaders);
 }

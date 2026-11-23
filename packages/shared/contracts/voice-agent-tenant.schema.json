@@ -22,7 +22,8 @@
       "enum": [
         "openai",
         "openai_live",
-        "elevenlabs"
+        "elevenlabs",
+        "pipeline"
       ]
     },
     "openaiModel": {

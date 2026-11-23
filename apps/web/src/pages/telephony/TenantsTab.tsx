@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { OPENAI_ENGINE_MODELS, defaultOpenAiModel } from '@voll/shared';
+import { DEFAULT_MODULAR_PIPELINE_PRESET, OPENAI_ENGINE_MODELS, defaultOpenAiModel, type VoicePipelineConfig } from '@voll/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronUp, Edit, PhoneOutgoing, Plus, RotateCcw, Trash2, Volume2 } from 'lucide-react';
 import { API_BASE, del, errorMessage, get, post, put } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useExperienceMode } from '../../lib/experience-mode';
+import { ModularPipelineConfigPanel } from '../../components/ModularPipelineConfigPanel';
 import {
   Alert,
   Badge,
@@ -173,11 +174,13 @@ type TenantForm = {
   crosstalkMode: string;
   crosstalkRatio: number;
   crosstalkThreshold: string;
+  pipelineConfig: VoicePipelineConfig;
 };
 
 function normalizeEngine(raw?: string | null): StsEngine {
   if (raw === 'elevenlabs') return 'elevenlabs';
   if (raw === 'openai_live') return 'openai_live';
+  if (raw === 'pipeline') return 'pipeline';
   return 'openai';
 }
 
@@ -191,6 +194,20 @@ function toForm(t?: TenantConfig | null): TenantForm {
     stsEngine,
     voice: t?.voice ?? 'marin',
     openaiModel: t?.openaiModel?.trim() || defaultOpenAiModel(stsEngine),
+    pipelineConfig: t?.pipelineConfig
+      ? {
+          ...DEFAULT_MODULAR_PIPELINE_PRESET,
+          ...t.pipelineConfig,
+          stt: { ...DEFAULT_MODULAR_PIPELINE_PRESET.stt, ...(t.pipelineConfig.stt ?? {}) },
+          llm: { ...DEFAULT_MODULAR_PIPELINE_PRESET.llm, ...(t.pipelineConfig.llm ?? {}) },
+          tts: { ...DEFAULT_MODULAR_PIPELINE_PRESET.tts, ...(t.pipelineConfig.tts ?? {}) },
+        }
+      : {
+          ...DEFAULT_MODULAR_PIPELINE_PRESET,
+          stt: { ...DEFAULT_MODULAR_PIPELINE_PRESET.stt },
+          llm: { ...DEFAULT_MODULAR_PIPELINE_PRESET.llm },
+          tts: { ...DEFAULT_MODULAR_PIPELINE_PRESET.tts },
+        },
     openaiPromptId: t?.openaiPromptId ?? '',
     openaiVadType: t?.openaiVadType ?? (stsEngine === 'openai_live' ? 'semantic_vad' : 'server_vad'),
     openaiVadEagerness: t?.openaiVadEagerness ?? 'medium',
@@ -263,7 +280,8 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
           .map((s) => s.trim())
           .filter(Boolean),
         stsEngine: form.stsEngine,
-        voice: form.voice,
+        ...(form.stsEngine === 'pipeline' ? { pipelineConfig: form.pipelineConfig } : {}),
+        voice: form.stsEngine === 'pipeline' ? form.pipelineConfig.tts.voiceId : form.voice,
         openaiModel: form.openaiModel,
         openaiPromptId: form.openaiPromptId.trim() || null,
         openaiVadType: form.openaiVadType,
@@ -598,6 +616,7 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                     <option value="openai">OpenAI Realtime API</option>
                     <option value="openai_live">OpenAI Live API</option>
                     <option value="elevenlabs">ElevenLabs Conversational AI (STS)</option>
+                    <option value="pipeline">Pipeline Modular (Open Source / Personalizado)</option>
                   </Select>
                 )}
               </Field>
@@ -613,7 +632,18 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
               </Field>
             </div>
 
-            {editing.form.stsEngine !== 'elevenlabs' ? (
+            {editing.form.stsEngine === 'pipeline' ? (
+              <ModularPipelineConfigPanel
+                value={editing.form.pipelineConfig}
+                tenantId={editing.isNew ? undefined : editing.form.id}
+                onChange={(nextPc) =>
+                  setEditing({
+                    ...editing,
+                    form: { ...editing.form, pipelineConfig: nextPc, voice: nextPc.tts.voiceId },
+                  })
+                }
+              />
+            ) : editing.form.stsEngine !== 'elevenlabs' ? (
               <div className="space-y-3">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Modelo OpenAI">

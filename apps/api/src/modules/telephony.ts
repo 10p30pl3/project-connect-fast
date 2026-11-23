@@ -1423,6 +1423,11 @@ export async function telephonyRoutes(app: FastifyInstance) {
     return proxyJson(a.workspaceId, `/v1/tenants/${enc(req.params.id)}`);
   });
 
+  app.post('/telephony/tenants/pipeline-health', manageGuard, async (req) => {
+    const body = (req.body ?? {}) as { tenantId?: string; pipelineConfig?: Record<string, any> };
+    return proxyJson(req.user.ws, '/v1/tenants/pipeline-health', jsonInit('POST', body));
+  });
+
   app.post('/telephony/tenants', manageGuard, async (req) => {
     const a = actor(req);
     const body = (req.body ?? {}) as Record<string, any>;
@@ -2138,6 +2143,39 @@ export async function telephonyRoutes(app: FastifyInstance) {
       const input = String(
         req.body?.text || `Olá! Eu sou a voz ${rawVoice || 'padrão'} da Voll Solutions para atendimento telefônico.`,
       ).slice(0, 300);
+
+      if (engine === 'kokoro' || engine === 'piper' || engine === 'openai_compatible') {
+        const defaultUrl =
+          engine === 'piper'
+            ? (process.env.TTS_PIPER_URL || process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880')
+            : (process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880');
+        const baseUrl = String((req.body as any)?.baseUrl || defaultUrl).trim().replace(/\/+$/, '');
+        const voice = rawVoice || (engine === 'piper' ? 'pt_BR-faber-medium' : 'pf_dora');
+        const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/audio/speech` : `${baseUrl}/v1/audio/speech`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: engine === 'openai_compatible' ? 'tts-1' : engine,
+            voice,
+            input,
+            response_format: 'wav',
+            speed: Math.min(2.0, Math.max(0.5, speed)),
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          return reply.code(res.status).send({
+            error: `Falha na prévia TTS (${engine}): ${errText.slice(0, 180) || res.statusText}`,
+          });
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        return reply
+          .header('Content-Type', res.headers.get('content-type') || 'audio/wav')
+          .header('Cache-Control', 'no-store')
+          .send(buf);
+      }
 
       if (engine === 'elevenlabs') {
         const elevenKey = process.env.ELEVENLABS_API_KEY?.trim();

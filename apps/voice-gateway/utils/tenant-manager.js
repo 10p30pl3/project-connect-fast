@@ -2,6 +2,126 @@ const fs = require('fs');
 const path = require('path');
 const { normalizeStsEngine } = require('./openai-session-params');
 
+const DEFAULT_MODULAR_AGENT_ID = 'pipeline-whisper-kokoro-4omini';
+
+function getDefaultPipelineConfig() {
+  return {
+    stt: {
+      provider: 'whisper_local',
+      baseUrl: process.env.WHISPER_URL || 'http://127.0.0.1:8080',
+      model: 'small',
+      language: 'pt-BR',
+      apiKey: ''
+    },
+    llm: {
+      provider: 'openai',
+      baseUrl: '',
+      model: 'gpt-4o-mini',
+      temperature: 0.4,
+      maxTokens: 220,
+      apiKey: ''
+    },
+    tts: {
+      provider: 'kokoro',
+      baseUrl: process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880',
+      voiceId: 'pf_dora',
+      speed: 1.0,
+      apiKey: ''
+    },
+    bargeInEnabled: true,
+    sentenceMinChars: 18,
+    vadSilenceMs: 320
+  };
+}
+
+function isMaskedSecret(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return !trimmed || trimmed === '***' || trimmed.includes('...') || trimmed.startsWith('••••');
+}
+
+function clampPipelineNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function mergePipelineConfig(incoming, existing) {
+  const def = getDefaultPipelineConfig();
+  const base = existing && typeof existing === 'object' ? existing : def;
+  const inc = incoming && typeof incoming === 'object' ? incoming : {};
+
+  const mergeLayer = (layerKey) => {
+    const d = def[layerKey];
+    const prev = base[layerKey] && typeof base[layerKey] === 'object' ? base[layerKey] : d;
+    const patch = inc[layerKey] && typeof inc[layerKey] === 'object' ? inc[layerKey] : {};
+    const next = { ...d, ...prev, ...patch };
+    if (patch.apiKey === undefined || isMaskedSecret(patch.apiKey)) {
+      next.apiKey = prev.apiKey || '';
+    } else {
+      next.apiKey = String(patch.apiKey).trim();
+    }
+    return next;
+  };
+
+  const stt = mergeLayer('stt');
+  const llm = mergeLayer('llm');
+  const tts = mergeLayer('tts');
+  llm.temperature = clampPipelineNum(llm.temperature, 0, 1.5, 0.4);
+  llm.maxTokens = Math.round(clampPipelineNum(llm.maxTokens, 32, 1024, 220));
+  tts.speed = clampPipelineNum(tts.speed, 0.5, 2.0, 1.0);
+
+  return {
+    stt,
+    llm,
+    tts,
+    bargeInEnabled: inc.bargeInEnabled !== undefined ? Boolean(inc.bargeInEnabled) : base.bargeInEnabled !== false,
+    sentenceMinChars: Math.round(clampPipelineNum(inc.sentenceMinChars ?? base.sentenceMinChars, 8, 200, 18)),
+    vadSilenceMs: Math.round(clampPipelineNum(inc.vadSilenceMs ?? base.vadSilenceMs, 150, 1500, 320))
+  };
+}
+
+function maskSecretTail(val) {
+  if (typeof val !== 'string' || !val.trim()) return null;
+  const s = val.trim();
+  return s.length <= 4 ? '***' : `••••${s.slice(-4)}`;
+}
+
+function sanitizePipelineConfigForDto(pc) {
+  if (!pc || typeof pc !== 'object') return null;
+  const merged = mergePipelineConfig(pc, null);
+  return {
+    stt: {
+      provider: merged.stt.provider,
+      baseUrl: merged.stt.baseUrl || '',
+      model: merged.stt.model || 'small',
+      language: merged.stt.language || 'pt-BR',
+      hasApiKey: Boolean(merged.stt.apiKey),
+      apiKeyMasked: maskSecretTail(merged.stt.apiKey)
+    },
+    llm: {
+      provider: merged.llm.provider,
+      baseUrl: merged.llm.baseUrl || '',
+      model: merged.llm.model || 'gpt-4o-mini',
+      temperature: merged.llm.temperature,
+      maxTokens: merged.llm.maxTokens,
+      hasApiKey: Boolean(merged.llm.apiKey),
+      apiKeyMasked: maskSecretTail(merged.llm.apiKey)
+    },
+    tts: {
+      provider: merged.tts.provider,
+      baseUrl: merged.tts.baseUrl || '',
+      voiceId: merged.tts.voiceId || 'pf_dora',
+      speed: merged.tts.speed,
+      hasApiKey: Boolean(merged.tts.apiKey),
+      apiKeyMasked: maskSecretTail(merged.tts.apiKey)
+    },
+    bargeInEnabled: merged.bargeInEnabled,
+    sentenceMinChars: merged.sentenceMinChars,
+    vadSilenceMs: merged.vadSilenceMs
+  };
+}
+
 const DEFAULT_VOLL_PROMPT = `**Você é o assistente virtual da Voll Solutions**, empresa brasileira especializada em soluções de atendimento digital e chatbots com IA generativa para empresas.
 
 ---
@@ -228,10 +348,34 @@ class TenantManager {
     };
   }
 
+  getDefaultModularTenant(baseDefault) {
+    const def = baseDefault || this.getDefaultTenant();
+    return {
+      ...def,
+      id: DEFAULT_MODULAR_AGENT_ID,
+      name: 'Agente Modular · Whisper Local + Kokoro-82M + GPT-4o mini',
+      extension: '9003',
+      stsEngine: 'pipeline',
+      voice: 'pf_dora',
+      openaiModel: 'gpt-4o-mini',
+      pipelineConfig: getDefaultPipelineConfig(),
+      active: true
+    };
+  }
+
+  sanitizePipelineConfigForDto(pc) {
+    return sanitizePipelineConfigForDto(pc);
+  }
+
+  getDefaultPipelineConfig() {
+    return getDefaultPipelineConfig();
+  }
+
   load() {
     this.tenants.clear();
     const defaultTenant = this.getDefaultTenant();
     this.tenants.set('default', defaultTenant);
+    this.tenants.set(DEFAULT_MODULAR_AGENT_ID, this.getDefaultModularTenant(defaultTenant));
 
     if (fs.existsSync(this.configPath)) {
       try {
@@ -263,6 +407,9 @@ class TenantManager {
                   ...defaultTenant.dtmf,
                   ...(item.dtmf || {})
                 },
+                pipelineConfig: item.pipelineConfig
+                  ? mergePipelineConfig(item.pipelineConfig, null)
+                  : (item.stsEngine === 'pipeline' ? getDefaultPipelineConfig() : null),
                 active: item.active !== false
               });
             }
@@ -467,6 +614,10 @@ class TenantManager {
         ...(existing.dtmf || {}),
         ...(data.dtmf || {})
       },
+      pipelineConfig:
+        data.pipelineConfig !== undefined || normalizeStsEngine(sanitizedData.stsEngine ?? existing.stsEngine, defaultTenant.stsEngine) === 'pipeline'
+          ? mergePipelineConfig(data.pipelineConfig, existing.pipelineConfig)
+          : (existing.pipelineConfig || null),
       active: data.active !== undefined ? Boolean(data.active) : existing.active !== false
     };
     this.tenants.set(data.id, merged);
