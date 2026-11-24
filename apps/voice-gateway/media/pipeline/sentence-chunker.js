@@ -11,7 +11,7 @@ const CURRENCY_OR_DECIMAL_RE = /(?:R\$\s*\d+|\d+[.,]\d+)$/;
 class SentenceChunker {
   constructor(opts = {}) {
     this.minChars = Math.max(8, Number(opts.sentenceMinChars) || 18);
-    this.maxChars = Math.max(this.minChars + 40, Number(opts.maxChars) || 180);
+    this.maxChars = Math.max(this.minChars + 40, Number(opts.maxChars) || 95);
     this.buffer = '';
   }
 
@@ -64,7 +64,7 @@ class SentenceChunker {
     }
 
     // 2. Pontuação secundária (; : ,) quando o buffer já cresceu o suficiente para manter baixa latência
-    if (text.length >= Math.max(this.minChars * 2, 48)) {
+    if (text.length >= Math.max(this.minChars + 8, 24)) {
       for (let i = this.minChars; i < text.length; i++) {
         const ch = text[i];
         const next = text[i + 1] ?? '';

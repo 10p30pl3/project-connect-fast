@@ -1736,7 +1736,7 @@ export type PipelineSttProvider = (typeof PIPELINE_STT_PROVIDERS)[number];
 export const PIPELINE_LLM_PROVIDERS = ['openai', 'ollama', 'vllm', 'gemini', 'groq', 'openai_compatible'] as const;
 export type PipelineLlmProvider = (typeof PIPELINE_LLM_PROVIDERS)[number];
 
-export const PIPELINE_TTS_PROVIDERS = ['kokoro', 'piper', 'elevenlabs', 'openai_compatible'] as const;
+export const PIPELINE_TTS_PROVIDERS = ['kokoro', 'edge', 'piper', 'elevenlabs', 'openai_compatible'] as const;
 export type PipelineTtsProvider = (typeof PIPELINE_TTS_PROVIDERS)[number];
 
 export const PipelineSttConfigSchema = z.object({

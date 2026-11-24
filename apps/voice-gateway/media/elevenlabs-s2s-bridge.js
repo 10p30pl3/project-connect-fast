@@ -1711,7 +1711,7 @@ class ElevenLabsS2SBridge extends EventEmitter {
 
     console.log(`[${this.callId}] Encerrando chamada ElevenLabs (Motivo: ${reason})...`);
     if (this.dialog) {
-      try { this.dialog.destroy(); } catch {}
+      try { Promise.resolve(this.dialog.destroy()).catch(() => {}); } catch {}
       this.dialog = null;
     }
     if (this.endpoint) {

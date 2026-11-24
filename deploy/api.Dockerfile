@@ -6,7 +6,7 @@ COPY packages/shared/package.json packages/shared/
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
 COPY apps/voice-gateway/package.json apps/voice-gateway/
-RUN npm ci --no-audit --no-fund --ignore-scripts
+RUN npm ci --no-audit --no-fund --ignore-scripts && for f in node_modules/esbuild/install.js node_modules/vite/node_modules/esbuild/install.js; do [ -f "$f" ] && node "$f"; done
 COPY tsconfig.base.json ./
 COPY packages/shared packages/shared
 COPY apps/api apps/api

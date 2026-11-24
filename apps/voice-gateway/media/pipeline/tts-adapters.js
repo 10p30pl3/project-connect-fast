@@ -4,6 +4,7 @@
  * Adapters de Síntese de Voz (TTS) para o Pipeline Modular de Voz.
  * Suporta:
  * - kokoro            : services/tts Kokoro-82M (PT-BR pf_dora / pm_alex, Apache 2.0, custo $0)
+ * - edge              : services/tts Edge TTS Neural PT-BR (Francisca / Thalita / Antonio, grátis)
  * - piper             : services/tts Piper (PT-BR ONNX ultra-rápido em CPU, custo $0)
  * - elevenlabs        : ElevenLabs Flash v2.5 (ulaw_8000 / pcm_16000)
  * - openai_compatible : POST {baseUrl}/v1/audio/speech
@@ -15,9 +16,17 @@ class OpenAiCompatibleTtsAdapter {
     const defaultUrl =
       this.provider === 'piper'
         ? (process.env.TTS_PIPER_URL || process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880')
-        : (process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880');
+        : this.provider === 'edge'
+          ? (process.env.TTS_EDGE_URL || process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880')
+          : (process.env.TTS_KOKORO_URL || 'http://127.0.0.1:8880');
+    const defaultVoice =
+      this.provider === 'piper'
+        ? 'pt_BR-faber-medium'
+        : this.provider === 'edge'
+          ? 'pt-BR-FranciscaNeural'
+          : 'pf_dora';
     this.baseUrl = String(cfg.baseUrl || defaultUrl).replace(/\/+$/, '');
-    this.voiceId = String(cfg.voiceId || (this.provider === 'piper' ? 'pt_BR-faber-medium' : 'pf_dora')).trim();
+    this.voiceId = String(cfg.voiceId || defaultVoice).trim();
     this.speed = Number.isFinite(Number(cfg.speed)) ? Number(cfg.speed) : 1.0;
     this.apiKey = cfg.apiKey || '';
   }

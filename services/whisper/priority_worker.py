@@ -1,10 +1,10 @@
 import asyncio
 import time
 import os
+import threading
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from typing import List
-from faster_whisper import WhisperModel
 
 AMD_INITIAL_PROMPT_PT = (
     "Alô, quem fala, pois não, quem é, pode falar, com quem deseja falar. "
@@ -13,7 +13,9 @@ AMD_INITIAL_PROMPT_PT = (
 )
 
 CONVERSATIONAL_PROMPT_PT = (
-    "Voll, Voll Solutions, atendimento ao cliente, inteligência artificial, automações, planos, quanto custa, demonstração."
+    "Voll, Voll Solutions, Voll 360, WhatsApp Business API, atendimento ao cliente, "
+    "atendimento digital, inteligência artificial, automações, planos, preços, "
+    "quanto custa, como funciona, agendar demonstração."
 )
 
 # Alucinações clássicas do Whisper em trechos de ruído de linha/silêncio
@@ -41,6 +43,7 @@ class BatchTask:
 
 class PriorityInferenceWorker:
     def __init__(self):
+        self.backend = os.getenv("WHISPER_BACKEND", "faster-whisper").strip().lower()
         self.model_size = os.getenv("WHISPER_MODEL_SIZE", "small")
         self.device = os.getenv("WHISPER_DEVICE", "auto")
         self.compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "auto")
@@ -50,11 +53,35 @@ class PriorityInferenceWorker:
 
         self.queue: List[BatchTask] = []
         self.lock = asyncio.Lock()
+        self._mlx_lock = threading.Lock()
         self.running = False
         self.model = None
-        self.executor = ThreadPoolExecutor(max_workers=self.num_workers)
+        self.mlx_whisper = None
+        max_exec_workers = 1 if self.backend == "mlx" else self.num_workers
+        self.executor = ThreadPoolExecutor(max_workers=max_exec_workers)
 
     def load_model(self):
+        if self.backend == "mlx":
+            import mlx_whisper
+            self.mlx_whisper = mlx_whisper
+            print(
+                f"[PriorityWorker] Carregando modelo MLX Whisper '{self.model_size}' "
+                f"(Backend: mlx/Metal, Workers: 1)..."
+            )
+            dummy = np.zeros(16000, dtype=np.float32)
+            try:
+                with self._mlx_lock:
+                    self.mlx_whisper.transcribe(
+                        dummy,
+                        path_or_hf_repo=self.model_size,
+                        language="pt",
+                    )
+                print("[PriorityWorker] ✅ Warmup MLX Metal concluído com sucesso!")
+            except Exception as e:
+                print(f"[PriorityWorker] Warmup MLX avisou: {e}")
+            return
+
+        from faster_whisper import WhisperModel
         print(
             f"[PriorityWorker] Carregando modelo Whisper '{self.model_size}' "
             f"(Device: {self.device}, Compute: {self.compute_type}, Workers C++: {self.num_workers})..."
@@ -137,27 +164,54 @@ class PriorityInferenceWorker:
         if task.audio_np is None or len(task.audio_np) < 800:
             return ""
         try:
-            segments, _ = self.model.transcribe(
-                task.audio_np,
-                language="pt",
-                beam_size=1,
-                best_of=1,
-                temperature=0.0,
-                condition_on_previous_text=False,
-                without_timestamps=True,
-                vad_filter=True,
-                vad_parameters=dict(
-                    min_silence_duration_ms=250,
-                    speech_pad_ms=150
-                ),
-                no_speech_threshold=0.6,
-                initial_prompt=task.initial_prompt
-            )
-            text = " ".join([s.text for s in segments]).strip()
+            if self.backend == "mlx":
+                rms = float(np.sqrt(np.mean(task.audio_np ** 2)))
+                if rms < 0.004:
+                    return ""
+                with self._mlx_lock:
+                    res = self.mlx_whisper.transcribe(
+                        task.audio_np,
+                        path_or_hf_repo=self.model_size,
+                        language="pt",
+                        temperature=0.0,
+                        condition_on_previous_text=False,
+                        compression_ratio_threshold=1.8,
+                        no_speech_threshold=0.6,
+                        initial_prompt=task.initial_prompt,
+                    )
+                text = str((res or {}).get("text", "")).strip()
+            else:
+                segments, _ = self.model.transcribe(
+                    task.audio_np,
+                    language="pt",
+                    beam_size=1,
+                    best_of=1,
+                    temperature=0.0,
+                    condition_on_previous_text=False,
+                    without_timestamps=True,
+                    vad_filter=True,
+                    vad_parameters=dict(
+                        min_silence_duration_ms=250,
+                        speech_pad_ms=150
+                    ),
+                    compression_ratio_threshold=1.8,
+                    no_speech_threshold=0.6,
+                    repetition_penalty=1.2,
+                    initial_prompt=task.initial_prompt
+                )
+                text = " ".join([s.text for s in segments]).strip()
+
             lower_text = text.lower()
             for hall in HALLUCINATION_PHRASES:
                 if hall in lower_text:
                     return ""
+            tokens = [
+                w.strip(".,!?;:\"'()[]")
+                for w in lower_text.split()
+                if w.strip(".,!?;:\"'()[]")
+            ]
+            if len(tokens) >= 6 and (len(set(tokens)) / len(tokens)) < 0.35:
+                return ""
             return text
         except Exception as err:
             print(f"[PriorityWorker] Erro na transcrição de task: {err}")

@@ -74,13 +74,22 @@ class WhisperLocalSttAdapter {
       language: this.language.split('-')[0],
     });
 
-    const url = `${this.baseUrl}/v1/audio/transcriptions`;
-    const res = await fetch(url, {
+    let url = `${this.baseUrl}/v1/transcribe`;
+    let res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': contentType },
       body,
       signal: opts.signal,
     });
+    if (res.status === 404) {
+      url = `${this.baseUrl}/v1/audio/transcriptions`;
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': contentType },
+        body,
+        signal: opts.signal,
+      });
+    }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Whisper local HTTP ${res.status}: ${txt.slice(0, 180)}`);

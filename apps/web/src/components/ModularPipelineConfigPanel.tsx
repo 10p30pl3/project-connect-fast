@@ -38,6 +38,7 @@ const LLM_OPTIONS: { value: PipelineLlmProvider; label: string }[] = [
 
 const TTS_OPTIONS: { value: PipelineTtsProvider; label: string }[] = [
   { value: 'kokoro', label: 'Kokoro-82M PT-BR (Apache 2.0 · Open Source)' },
+  { value: 'edge', label: 'Edge TTS Neural PT-BR (Microsoft · Grátis)' },
   { value: 'piper', label: 'Piper PT-BR ONNX (CPU Ultra-Rápido · Open Source)' },
   { value: 'elevenlabs', label: 'ElevenLabs Flash v2.5 (Cloud)' },
   { value: 'openai_compatible', label: 'OpenAI-Compatible TTS (/v1/audio/speech)' },
@@ -47,6 +48,11 @@ const TTS_VOICE_PRESETS: Record<PipelineTtsProvider, { id: string; label: string
   kokoro: [
     { id: 'pf_dora', label: 'Dora — PT-BR Feminina (pf_dora)' },
     { id: 'pm_alex', label: 'Alex — PT-BR Masculina (pm_alex)' },
+  ],
+  edge: [
+    { id: 'pt-BR-FranciscaNeural', label: 'Francisca — PT-BR Feminina Natural (pt-BR-FranciscaNeural)' },
+    { id: 'pt-BR-ThalitaMultilingualNeural', label: 'Thalita — PT-BR Feminina Expressiva (pt-BR-ThalitaMultilingualNeural)' },
+    { id: 'pt-BR-AntonioNeural', label: 'Antônio — PT-BR Masculina Natural (pt-BR-AntonioNeural)' },
   ],
   piper: [
     { id: 'pt_BR-faber-medium', label: 'Faber — PT-BR Masculina (pt_BR-faber-medium)' },

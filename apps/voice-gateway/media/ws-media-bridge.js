@@ -301,6 +301,7 @@ class WsMediaBridge extends EventEmitter {
   attachSocket(ws, ip) {
     this.socket = ws;
     console.log(`[${this.callId}] [WsMediaBridge] mod_audio_fork conectado de ${ip} (Canal: ${this.channelUuid})`);
+    this.emit('connected');
 
     ws.on('message', (raw) => {
       if (this.stopped) return;

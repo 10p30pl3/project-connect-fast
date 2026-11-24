@@ -5,6 +5,7 @@ expondo interface compatível com OpenAI (/v1/audio/speech) + /v1/voices + /heal
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import time
@@ -27,11 +28,25 @@ KOKORO_VOICES_PATH = MODELS_DIR / os.getenv("KOKORO_VOICES_FILE", "voices-v1.0.b
 CATALOG_VOICES = [
     {"id": "pf_dora", "name": "Dora (PT-BR Feminina · Kokoro-82M)", "engine": "kokoro", "language": "pt-BR"},
     {"id": "pm_alex", "name": "Alex (PT-BR Masculina · Kokoro-82M)", "engine": "kokoro", "language": "pt-BR"},
+    {"id": "pt-BR-FranciscaNeural", "name": "Francisca (PT-BR Feminina · Edge Neural)", "engine": "edge", "language": "pt-BR"},
+    {"id": "pt-BR-ThalitaMultilingualNeural", "name": "Thalita (PT-BR Feminina Expressiva · Edge Neural)", "engine": "edge", "language": "pt-BR"},
+    {"id": "pt-BR-AntonioNeural", "name": "Antônio (PT-BR Masculina · Edge Neural)", "engine": "edge", "language": "pt-BR"},
     {"id": "pt_BR-faber-medium", "name": "Faber (PT-BR Masculina · Piper)", "engine": "piper", "language": "pt-BR"},
     {"id": "pt_BR-edresson-low", "name": "Edresson (PT-BR Ultra-Leve · Piper)", "engine": "piper", "language": "pt-BR"},
 ]
 
 app = FastAPI(title="Voll Open-Source TTS Service (Kokoro-82M + Piper)", version="1.0.0")
+
+
+@app.on_event("startup")
+def _warmup_tts():
+    """Pré-aquece o modelo ONNX Kokoro-82M no boot para eliminar cold-start na 1ª ligação."""
+    if _kokoro_available():
+        try:
+            kokoro = _load_kokoro()
+            kokoro.create("Olá.", voice=DEFAULT_VOICE or "pf_dora", speed=1.0, lang="pt-br")
+        except Exception:
+            pass
 
 _kokoro_instance = None
 _piper_cache: dict[str, object] = {}
@@ -85,6 +100,15 @@ def _piper_available() -> bool:
         return False
 
 
+def _edge_available() -> bool:
+    try:
+        import edge_tts  # noqa: F401
+        import miniaudio  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _float_to_pcm16(samples: np.ndarray) -> bytes:
     clipped = np.clip(samples, -1.0, 1.0)
     return (clipped * 32767.0).astype(np.int16).tobytes()
@@ -100,8 +124,57 @@ def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
+async def _synthesize_edge(text: str, voice: str, speed: float) -> tuple[bytes, int]:
+    try:
+        import edge_tts
+        import miniaudio
+    except Exception as exc:
+        raise RuntimeError(f"edge-tts ou miniaudio não instalado: {exc}") from exc
+
+    pct = int(round((float(speed or 1.0) - 1.0) * 100))
+    rate = f"{pct:+d}%"
+    target_voice = voice if voice and voice.startswith("pt-") else "pt-BR-FranciscaNeural"
+    communicate = edge_tts.Communicate(text, voice=target_voice, rate=rate)
+    audio_parts: list[bytes] = []
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio" and chunk.get("data"):
+            audio_parts.append(chunk["data"])
+    mp3_bytes = b"".join(audio_parts)
+    if not mp3_bytes:
+        raise RuntimeError(f"Edge TTS retornou áudio vazio para voz {target_voice}")
+    decoded = await asyncio.to_thread(
+        miniaudio.decode,
+        mp3_bytes,
+        output_format=miniaudio.SampleFormat.SIGNED16,
+        nchannels=1,
+        sample_rate=24000,
+    )
+    return decoded.samples.tobytes(), 24000
+
+
+def _synth_kokoro_sync(text: str, voice: str, speed: float) -> tuple[bytes, int]:
+    kokoro = _load_kokoro()
+    samples, sr = kokoro.create(text, voice=voice or "pf_dora", speed=speed, lang="pt-br")
+    return _float_to_pcm16(np.asarray(samples, dtype=np.float32)), int(sr)
+
+
+def _synth_piper_sync(text: str, voice: str) -> tuple[bytes, int]:
+    piper_voice = _load_piper(voice or "pt_BR-faber-medium")
+    if hasattr(piper_voice, "synthesize_stream_raw"):
+        pcm_bytes = b"".join(piper_voice.synthesize_stream_raw(text))
+    else:
+        chunks = []
+        for chunk in piper_voice.synthesize(text):
+            raw = getattr(chunk, "audio_int16_bytes", None)
+            if raw:
+                chunks.append(raw)
+        pcm_bytes = b"".join(chunks)
+    sample_rate = int(getattr(getattr(piper_voice, "config", None), "sample_rate", 22050))
+    return pcm_bytes, sample_rate
+
+
 class SpeechRequest(BaseModel):
-    model: str = Field(default="kokoro", description="Engine: kokoro | piper")
+    model: str = Field(default="kokoro", description="Engine: kokoro | edge | piper")
     voice: str = Field(default=DEFAULT_VOICE, description="ID da voz PT-BR")
     input: str = Field(..., min_length=1, max_length=2000)
     response_format: Literal["pcm", "wav"] = "pcm"
@@ -115,6 +188,7 @@ def healthz():
         "ok": True,
         "engines": {
             "kokoro": _kokoro_available(),
+            "edge": _edge_available(),
             "piper": _piper_available(),
         },
         "defaultEngine": DEFAULT_ENGINE,
@@ -128,25 +202,24 @@ def list_voices():
 
 
 @app.post("/v1/audio/speech")
-def synthesize_speech(req: SpeechRequest):
+async def synthesize_speech(req: SpeechRequest):
     started = time.perf_counter()
     engine = (req.model or DEFAULT_ENGINE).strip().lower()
-    if engine not in ("kokoro", "piper"):
-        engine = "piper" if req.voice.startswith("pt_BR-") else "kokoro"
+    if engine not in ("kokoro", "piper", "edge"):
+        if req.voice.startswith("pt-BR-"):
+            engine = "edge"
+        elif req.voice.startswith("pt_BR-"):
+            engine = "piper"
+        else:
+            engine = "kokoro"
 
     try:
-        if engine == "kokoro":
-            kokoro = _load_kokoro()
-            samples, sr = kokoro.create(req.input, voice=req.voice or "pf_dora", speed=req.speed, lang="pt-br")
-            pcm_bytes = _float_to_pcm16(np.asarray(samples, dtype=np.float32))
-            sample_rate = int(sr)
+        if engine == "edge":
+            pcm_bytes, sample_rate = await _synthesize_edge(req.input, req.voice, req.speed)
+        elif engine == "kokoro":
+            pcm_bytes, sample_rate = await asyncio.to_thread(_synth_kokoro_sync, req.input, req.voice, req.speed)
         else:
-            piper_voice = _load_piper(req.voice or "pt_BR-faber-medium")
-            chunks: list[bytes] = []
-            for raw_chunk in piper_voice.synthesize_stream_raw(req.input):
-                chunks.append(raw_chunk)
-            pcm_bytes = b"".join(chunks)
-            sample_rate = int(getattr(getattr(piper_voice, "config", None), "sample_rate", 22050))
+            pcm_bytes, sample_rate = await asyncio.to_thread(_synth_piper_sync, req.input, req.voice)
     except RuntimeError as err:
         raise HTTPException(status_code=503, detail=str(err)) from err
     except Exception as err:

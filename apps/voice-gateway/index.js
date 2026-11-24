@@ -1855,7 +1855,7 @@ class OpenAIS2SBridge {
     console.log(`[${this.callId}] Encerrando chamada (Motivo: ${reason})...`);
     if (this.dialog) {
       try {
-        this.dialog.destroy();
+        Promise.resolve(this.dialog.destroy()).catch(() => {});
       } catch {}
       this.dialog = null;
     }
@@ -2299,7 +2299,7 @@ async function originateOutboundCall(params) {
         try { endpoint.destroy(); } catch {}
       }
       if (dialog) {
-        try { dialog.destroy(); } catch {}
+        try { Promise.resolve(dialog.destroy()).catch(() => {}); } catch {}
       }
       try {
         if (bridge) await bridge.stop();
@@ -2340,7 +2340,7 @@ async function originateOutboundCall(params) {
     }
     if (dialog) {
       try {
-        dialog.destroy();
+        Promise.resolve(dialog.destroy()).catch(() => {});
       } catch {}
     }
     if (bridge) {
@@ -2910,7 +2910,7 @@ srf.invite(async (req, res) => {
         try { endpoint.destroy(); } catch {}
       }
       if (dialog) {
-        try { dialog.destroy(); } catch {}
+        try { Promise.resolve(dialog.destroy()).catch(() => {}); } catch {}
       }
       try {
         if (bridge) await bridge.stop();
@@ -2961,7 +2961,7 @@ srf.invite(async (req, res) => {
       try { endpoint.destroy(); } catch {}
     }
     if (dialog) {
-      try { dialog.destroy(); } catch {}
+      try { Promise.resolve(dialog.destroy()).catch(() => {}); } catch {}
     }
     if (bridge) {
       try { await bridge.stop(); } catch {}

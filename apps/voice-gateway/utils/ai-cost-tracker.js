@@ -282,7 +282,7 @@ class AiCostTracker {
     ttsProvider = 'kokoro',
     ttsCharacters = 0
   }) {
-    const LOCAL_ZERO_COST = new Set(['whisper_local', 'whisper_live', 'kokoro', 'piper', 'ollama', 'vllm']);
+    const LOCAL_ZERO_COST = new Set(['whisper_local', 'whisper_live', 'kokoro', 'edge', 'piper', 'ollama', 'vllm']);
 
     let sttCost = 0;
     if (!LOCAL_ZERO_COST.has(String(sttProvider).toLowerCase())) {

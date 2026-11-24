@@ -15,11 +15,14 @@
 const { EventEmitter } = require('events');
 const audioResampler = require('../../utils/audio-resampler');
 const aiCostTracker = require('../../utils/ai-cost-tracker');
-const liveMonitor = require('../../utils/live-monitor');
+const { LiveMonitor } = require('../../utils/live-monitor');
+const WsMediaBridge = require('../ws-media-bridge');
 const { SentenceChunker } = require('./sentence-chunker');
 const { createSttAdapter } = require('./stt-adapters');
 const { createLlmAdapter } = require('./llm-adapter');
 const { createTtsAdapter } = require('./tts-adapters');
+
+const GREETING_AUDIO_CACHE = new Map();
 
 const DEFAULT_TOOLS = [
   {
@@ -39,7 +42,8 @@ const DEFAULT_TOOLS = [
     type: 'function',
     function: {
       name: 'spam',
-      description: 'Encerra a chamada quando for engano, teste inválido ou serviço não oferecido.',
+      description:
+        'Encerra a chamada SOMENTE quando o interlocutor confirmar explicitamente ser engano, trote ou não desejar atendimento. NUNCA acione por ruído, silêncio ou frase confusa/repetida.',
       parameters: {
         type: 'object',
         properties: {
@@ -61,16 +65,18 @@ function computePcm16Rms(buf) {
   return Math.sqrt(sumSq / samples);
 }
 
-function resamplePcm16(pcmBuf, fromRate, toRate) {
+function resamplePcm16(pcmBuf, fromRate, toRate, resamplers = null) {
   if (!pcmBuf || !pcmBuf.length || fromRate === toRate) return pcmBuf;
-  if (fromRate === 8000 && toRate === 16000 && typeof audioResampler.upsample8kTo16k === 'function') {
-    return audioResampler.upsample8kTo16k(pcmBuf);
+  if (fromRate === 8000 && toRate === 16000 && typeof audioResampler.upsample8to16 === 'function') {
+    return audioResampler.upsample8to16(pcmBuf);
   }
-  if (fromRate === 24000 && toRate === 8000 && typeof audioResampler.downsample24kTo8k === 'function') {
-    return audioResampler.downsample24kTo8k(pcmBuf);
+  if (fromRate === 24000 && toRate === 8000 && typeof audioResampler.StatefulResampler24to8 === 'function') {
+    const r24 = resamplers?.r24to8 || new audioResampler.StatefulResampler24to8();
+    return r24.process(pcmBuf);
   }
-  if (fromRate === 16000 && toRate === 8000 && typeof audioResampler.downsample16kTo8k === 'function') {
-    return audioResampler.downsample16kTo8k(pcmBuf);
+  if (fromRate === 16000 && toRate === 8000 && typeof audioResampler.StatefulResampler16to8 === 'function') {
+    const r16 = resamplers?.r16to8 || new audioResampler.StatefulResampler16to8();
+    return r16.process(pcmBuf);
   }
   // Fallback linear resampler (mono PCM16 LE)
   const inSamples = Math.floor(pcmBuf.length / 2);
@@ -104,8 +110,8 @@ class ModularPipelineBridge extends EventEmitter {
       llm: pc.llm || { provider: 'openai', model: 'gpt-4o-mini', temperature: 0.4, maxTokens: 220 },
       tts: pc.tts || { provider: 'kokoro', voiceId: 'pf_dora', speed: 1.0 },
       bargeInEnabled: pc.bargeInEnabled !== false,
-      sentenceMinChars: Number(pc.sentenceMinChars) || 18,
-      vadSilenceMs: Number(pc.vadSilenceMs) || 320,
+      sentenceMinChars: Math.min(Number(pc.sentenceMinChars) || 12, 18),
+      vadSilenceMs: Math.max(450, Number(pc.vadSilenceMs) || 520),
     };
 
     this.sttAdapter = options.sttAdapter || createSttAdapter(this.pipelineConfig.stt);
@@ -131,16 +137,28 @@ class ModularPipelineBridge extends EventEmitter {
     this.speechFrames = [];
     this.speechMs = 0;
     this.silenceMs = 0;
-    this.vadRmsThreshold = Number(options.vadRmsThreshold) || 0.018;
+    this.vadRmsThreshold = Number(options.vadRmsThreshold) || 0.024;
+    this.maxUtteranceMs = Number(options.maxUtteranceMs) || 6000;
+    this.transferDelayMs = Number(options.transferDelayMs ?? 2200);
+    this.bargeInConsecutiveFrames = 0;
+    this.speechConsecutiveFrames = 0;
     this.minSpeechMs = Number(options.minSpeechMs) || 180;
     this.lastBargeInTriggered = false;
     this.lastBargeInStopMs = null;
+    this.liveMonitor = null;
+    this.resamplers = {
+      r24to8: new audioResampler.StatefulResampler24to8(),
+      r16to8: new audioResampler.StatefulResampler16to8(),
+    };
 
     // Histórico conversacional
-    const systemPrompt =
+    const basePrompt =
       tenant.instructions ||
       tenant.systemPrompt ||
       'Você é um assistente de voz prestativo e objetivo. Responda em português do Brasil em frases curtas e naturais.';
+    const systemPrompt = basePrompt.includes('[DIRETRIZ DE VOZ]')
+      ? basePrompt
+      : `${basePrompt}\n\n[DIRETRIZ DE VOZ] Responda em português do Brasil de forma natural, direta e objetiva (1 a 2 frases curtas por turno). Responda primeiro à pergunta real do cliente antes de sugerir demonstração e comece sempre por uma frase curta.`;
     this.messages = [{ role: 'system', content: systemPrompt }];
     this.turnMetrics = [];
     this.transcript = [];
@@ -156,9 +174,20 @@ class ModularPipelineBridge extends EventEmitter {
     this.dialog = dialog;
     this.caller = caller;
     this.called = called;
-    this.mediaBridge = mediaBridge;
+    this.channelUuid = endpoint?.uuid || endpoint?.conn?.uuid || null;
     this.isActive = true;
     this.startedAt = Date.now();
+    this.liveMonitor = new LiveMonitor({ callId: this.callId });
+
+    console.log(
+      `[${this.callId}] 🎙️ [PIPELINE MODULAR] Iniciando chamada | STT=${this.pipelineConfig.stt.provider} | LLM=${this.pipelineConfig.llm.provider}/${this.pipelineConfig.llm.model} | TTS=${this.pipelineConfig.tts.provider}/${this.pipelineConfig.tts.voiceId}`,
+    );
+
+    if (this.endpoint?.conn && this.channelUuid) {
+      try {
+        this.endpoint.conn.api(`uuid_setvar ${this.channelUuid} noise_suppression false`);
+      } catch {}
+    }
 
     // Limite explícito de duração máxima da chamada (Princípio VI)
     const maxDurationSec = Number(this.tenant.maxDurationSec || process.env.MAX_CALL_DURATION_SEC || 900);
@@ -171,16 +200,51 @@ class ModularPipelineBridge extends EventEmitter {
       if (typeof this.maxDurationTimer.unref === 'function') this.maxDurationTimer.unref();
     }
 
-    if (this.mediaBridge && typeof this.mediaBridge.on === 'function') {
-      this.mediaBridge.on('audio', (buf) => this.handleIncomingAudio(buf));
-      this.mediaBridge.on('close', () => {
-        if (this.isActive) this.terminateCall('media_closed');
+    // Se for chamada SIP/FreeSWITCH sem mediaBridge injetado, cria WsMediaBridge e inicia uuid_audio_fork
+    if (mediaBridge) {
+      this.mediaBridge = mediaBridge;
+      if (typeof this.mediaBridge.start === 'function' && this.endpoint) {
+        await this.mediaBridge.start({
+          callId: this.callId,
+          endpoint: this.endpoint,
+          onAudio: (buf) => this.handleIncomingAudio(buf),
+        });
+      } else if (typeof this.mediaBridge.on === 'function') {
+        this.mediaBridge.on('audio', (buf) => this.handleIncomingAudio(buf));
+        this.mediaBridge.on('close', () => {
+          if (this.isActive) this.terminateCall('media_closed');
+        });
+      }
+    } else if (this.endpoint) {
+      this.mediaBridge = new WsMediaBridge();
+      await this.mediaBridge.start({
+        callId: this.callId,
+        endpoint: this.endpoint,
+        onAudio: (buf) => this.handleIncomingAudio(buf),
       });
     }
 
-    // Saudação inicial opcional se configurada no tenant
-    if (this.tenant.greetingInstructions && !this.tenant.skipInitialGreeting) {
-      void this._speakText(String(this.tenant.greetingInstructions), this.turnGeneration, null).catch(() => {});
+    // Saudação inicial (fala com Kokoro-82M / TTS configurado assim que o canal de mídia estiver pronto)
+    if (!this.tenant.skipInitialGreeting) {
+      const greetingText =
+        (this.tenant.greetingInstructions && String(this.tenant.greetingInstructions).trim()) ||
+        'Olá! Sou o assistente modular da Voll. Como posso ajudar você hoje?';
+      // Evita enviar prompt meta ("Diga olá...") literalmente para o TTS se for instrução longa
+      const speakableGreeting =
+        greetingText.length > 140 || /\[|saudação|diga|cumprimente/i.test(greetingText)
+          ? 'Olá! Sou o assistente modular da Voll. Como posso ajudar você hoje?'
+          : greetingText;
+      const cacheKey = `${this.pipelineConfig.tts.provider}:${this.pipelineConfig.tts.voiceId}:${speakableGreeting}`;
+      if (this.isActive) {
+        await this._waitForMediaReady(1500);
+      }
+      if (!this.isActive) return;
+      this.state = 'THINKING_AND_SPEAKING';
+      void this._speakText(speakableGreeting, this.turnGeneration, null, { endStream: true, cacheKey })
+        .catch((err) => console.error(`[${this.callId}] ❌ [PIPELINE MODULAR] Erro na saudação TTS:`, err.message))
+        .finally(() => {
+          if (this.isActive && this.state === 'THINKING_AND_SPEAKING') this.state = 'IDLE';
+        });
     }
 
     return { ok: true, callId: this.callId, engine: 'pipeline' };
@@ -192,45 +256,83 @@ class ModularPipelineBridge extends EventEmitter {
   handleIncomingAudio(pcm8kBuffer, frameDurationMs = 20) {
     if (!this.isActive || !pcm8kBuffer || pcm8kBuffer.length === 0) return;
 
-    const rms = computePcm16Rms(pcm8kBuffer);
-    const isSpeech = rms >= this.vadRmsThreshold;
+    this.liveMonitor?.pushCallerAudio(pcm8kBuffer);
 
-    if (isSpeech) {
-      if (this.state === 'THINKING_AND_SPEAKING' && this.pipelineConfig.bargeInEnabled) {
-        this.triggerBargeIn('vad_speech');
+    const rms = computePcm16Rms(pcm8kBuffer);
+    const isAgentSpeaking = this.state === 'THINKING_AND_SPEAKING' || Boolean(this.mediaBridge?.isPlaying);
+
+    if (isAgentSpeaking) {
+      if (this.pipelineConfig.bargeInEnabled && rms >= this.vadRmsThreshold * 2.5) {
+        this.bargeInConsecutiveFrames += 1;
+        if (this.bargeInConsecutiveFrames >= 3) {
+          console.log(`[${this.callId}] 🛑 [PIPELINE BARGE-IN] Interrupção detectada (rms=${rms.toFixed(4)})`);
+          this.triggerBargeIn('vad_speech');
+          this.speechConsecutiveFrames = 2;
+          this.speechFrames.push(pcm8kBuffer);
+          this.speechMs += frameDurationMs;
+          this.silenceMs = 0;
+        }
+      } else {
+        this.bargeInConsecutiveFrames = 0;
       }
-      if (this.state === 'IDLE') {
-        this.state = 'LISTENING';
-      }
-      this.speechFrames.push(pcm8kBuffer);
-      this.speechMs += frameDurationMs;
-      this.silenceMs = 0;
       return;
     }
 
+    const isSpeech = rms >= this.vadRmsThreshold;
+
+    if (isSpeech) {
+      this.bargeInConsecutiveFrames = 0;
+      this.speechConsecutiveFrames += 1;
+      if (this.state === 'IDLE' && (this.speechConsecutiveFrames >= 2 || frameDurationMs >= 40)) {
+        this.state = 'LISTENING';
+        this.liveMonitor?.markUserSpeechStart();
+      }
+      if (this.state === 'LISTENING') {
+        this.speechFrames.push(pcm8kBuffer);
+        this.speechMs += frameDurationMs;
+        if (this.speechConsecutiveFrames >= 2) {
+          this.silenceMs = 0;
+        }
+        if (this.speechMs >= this.maxUtteranceMs) {
+          this._flushListeningUtterance();
+        }
+      }
+      return;
+    }
+
+    this.speechConsecutiveFrames = 0;
+    this.bargeInConsecutiveFrames = 0;
     if (this.state === 'LISTENING') {
       this.speechFrames.push(pcm8kBuffer);
       this.silenceMs += frameDurationMs;
-      if (this.silenceMs >= this.pipelineConfig.vadSilenceMs) {
-        const frames = this.speechFrames;
-        const spokenMs = this.speechMs;
-        this.speechFrames = [];
-        this.speechMs = 0;
-        this.silenceMs = 0;
-
-        if (spokenMs < this.minSpeechMs) {
-          // Ruído curto / clique de linha — descarta sem chamar STT/LLM
-          this.state = 'IDLE';
-          return;
-        }
-
-        const pcm8kUtterance = Buffer.concat(frames);
-        void this.processUtterance(pcm8kUtterance, 8000).catch((err) => {
-          this.emit('error', err);
-          if (this.isActive) this.state = 'IDLE';
-        });
+      if (this.silenceMs >= this.pipelineConfig.vadSilenceMs || this.speechMs >= this.maxUtteranceMs) {
+        this._flushListeningUtterance();
       }
     }
+  }
+
+  _flushListeningUtterance() {
+    const frames = this.speechFrames;
+    const spokenMs = this.speechMs;
+    this.speechFrames = [];
+    this.speechMs = 0;
+    this.silenceMs = 0;
+    this.speechConsecutiveFrames = 0;
+
+    if (spokenMs < this.minSpeechMs || frames.length === 0) {
+      console.log(
+        `[${this.callId}] 🔇 [PIPELINE VAD] Descartando ruído curto (${spokenMs}ms < ${this.minSpeechMs}ms)`,
+      );
+      this.state = 'IDLE';
+      return;
+    }
+
+    this.liveMonitor?.markUserSpeechEnd(Date.now(), this.pipelineConfig.vadSilenceMs);
+    const pcm8kUtterance = Buffer.concat(frames);
+    void this.processUtterance(pcm8kUtterance, 8000).catch((err) => {
+      this.emit('error', err);
+      if (this.isActive) this.state = 'IDLE';
+    });
   }
 
   /**
@@ -239,18 +341,24 @@ class ModularPipelineBridge extends EventEmitter {
   triggerBargeIn(reason = 'local_vad') {
     const t0 = Date.now();
     this.turnGeneration += 1;
+    this.bargeInConsecutiveFrames = 0;
+    this.speechConsecutiveFrames = 0;
+    this.resamplers?.r24to8?.reset?.();
+    this.resamplers?.r16to8?.reset?.();
     if (this.activeAbortController) {
       try {
         this.activeAbortController.abort(new Error(`barge_in:${reason}`));
       } catch {}
       this.activeAbortController = null;
     }
-    if (this.mediaBridge && typeof this.mediaBridge.clearAudioBuffer === 'function') {
-      this.mediaBridge.clearAudioBuffer();
+    if (this.mediaBridge) {
+      if (typeof this.mediaBridge.killAudio === 'function') this.mediaBridge.killAudio();
+      if (typeof this.mediaBridge.clearAudioBuffer === 'function') this.mediaBridge.clearAudioBuffer();
     }
     this.lastBargeInTriggered = true;
     this.lastBargeInStopMs = Date.now() - t0;
     this.state = 'LISTENING';
+    this.liveMonitor?.markUserSpeechStart();
     this.emit('barge_in', { callId: this.callId, reason, stopMs: this.lastBargeInStopMs, generation: this.turnGeneration });
     return this.lastBargeInStopMs;
   }
@@ -292,7 +400,12 @@ class ModularPipelineBridge extends EventEmitter {
     }
 
     const userText = String(sttRes?.text || '').trim();
-    if (!userText) {
+    if (!userText || isWhisperHallucination(userText)) {
+      if (userText) {
+        console.log(
+          `[${this.callId}] 🔇 [PIPELINE STT] Descartando possível alucinação/ruído: "${userText.slice(0, 80)}"`
+        );
+      }
       this.state = 'IDLE';
       return null;
     }
@@ -321,12 +434,13 @@ class ModularPipelineBridge extends EventEmitter {
       ttsChain = ttsChain.then(async () => {
         if (abortController.signal.aborted || gen !== this.turnGeneration || !this.isActive) return;
         const ttsReqStart = Date.now();
-        const synthesized = await this._speakText(sentence, gen, abortController.signal);
+        const synthesized = await this._speakText(sentence, gen, abortController.signal, { endStream: false });
         if (synthesized) {
           ttsTotalChars += synthesized.characters || sentence.length;
           if (ttsFirstAudioMs === null) {
             ttsFirstAudioMs = Date.now() - ttsReqStart;
             timeToFirstAudioMs = Date.now() - turnStartMs;
+            this.liveMonitor?.markAiFirstAudio();
           }
         }
       });
@@ -348,6 +462,9 @@ class ModularPipelineBridge extends EventEmitter {
         enqueueSentence(tail);
       }
       await ttsChain;
+      if (this.mediaBridge && typeof this.mediaBridge.endPlaybackStream === 'function') {
+        this.mediaBridge.endPlaybackStream();
+      }
     } catch (err) {
       if (abortController.signal.aborted || gen !== this.turnGeneration) {
         return null;
@@ -376,6 +493,54 @@ class ModularPipelineBridge extends EventEmitter {
         } catch {}
         executedTools.push({ name: tc.name, args: parsedArgs });
         await this._executeTool(tc.name, parsedArgs);
+      }
+    }
+
+    if (
+      !assistantText &&
+      executedTools.some((t) => t.name === 'transferHuman') &&
+      this.isActive &&
+      gen === this.turnGeneration
+    ) {
+      const target =
+        this.tenant.transferExtension || this.tenant.transferTarget || process.env.TRANSFER_EXTENSION || '';
+      const fallbackText = target
+        ? 'Claro, vou transferir você para um atendente agora.'
+        : 'No momento não há um ramal de transferência configurado, mas posso continuar te ajudando por aqui.';
+      const ttsReqStart = Date.now();
+      const synthesized = await this._speakText(fallbackText, gen, abortController.signal, { endStream: true });
+      if (synthesized) {
+        ttsTotalChars += synthesized.characters || fallbackText.length;
+        if (ttsFirstAudioMs === null) {
+          ttsFirstAudioMs = Date.now() - ttsReqStart;
+          timeToFirstAudioMs = Date.now() - turnStartMs;
+          this.liveMonitor?.markAiFirstAudio();
+        }
+      }
+      this.messages.push({ role: 'assistant', content: fallbackText });
+      this.transcript.push({ speaker: 'agent', text: fallbackText, at: new Date().toISOString() });
+      this.emit('transcript', { callId: this.callId, speaker: 'agent', text: fallbackText });
+
+      const transferUuid = this.mediaBridge?.channelUuid || this.channelUuid;
+      const apiCaller =
+        typeof this.endpoint?.api === 'function'
+          ? this.endpoint
+          : typeof this.endpoint?.conn?.api === 'function'
+            ? this.endpoint.conn
+            : null;
+      if (target && apiCaller && transferUuid) {
+        const cleanTarget = String(target).replace(/[^a-zA-Z0-9_+#*-]/g, '');
+        if (cleanTarget) {
+          console.log(`[${this.callId}] 🔀 [PIPELINE TRANSFER] Transferindo para ${cleanTarget}`);
+          const delayMs = Number.isFinite(this.transferDelayMs) ? this.transferDelayMs : 2200;
+          const xferTimer = setTimeout(() => {
+            if (!this.isActive) return;
+            Promise.resolve(apiCaller.api(`uuid_transfer ${transferUuid} ${cleanTarget} XML default`)).catch(
+              () => {},
+            );
+          }, delayMs);
+          xferTimer.unref?.();
+        }
       }
     }
 
@@ -425,11 +590,9 @@ class ModularPipelineBridge extends EventEmitter {
     this.turnMetrics.push(metrics);
     this.emit('turn_metrics', metrics);
 
-    try {
-      if (liveMonitor && typeof liveMonitor.emitEvent === 'function') {
-        liveMonitor.emitEvent(this.callId, 'pipeline_turn_metrics', metrics);
-      }
-    } catch {}
+    console.log(
+      `[${this.callId}] ⏱️ [PIPELINE LATENCY] stt=${sttLatencyMs}ms | llm1st=${llmFirstSentenceMs ?? 0}ms | tts1st=${ttsFirstAudioMs ?? 0}ms | TTFA=${timeToFirstAudioMs ?? 0}ms`,
+    );
 
     if (this.activeAbortController === abortController) {
       this.activeAbortController = null;
@@ -440,17 +603,56 @@ class ModularPipelineBridge extends EventEmitter {
     return metrics;
   }
 
-  async _speakText(sentence, gen, signal) {
+  async _speakText(sentence, gen, signal, { endStream = false, cacheKey = null } = {}) {
     if (!sentence || !this.isActive || gen !== this.turnGeneration) return null;
-    const res = await this.ttsAdapter.synthesize(sentence, { format: 'pcm', sampleRate: 24000, signal });
-    if (!this.isActive || gen !== this.turnGeneration || signal?.aborted) return null;
 
-    const pcm8k = resamplePcm16(res.audio, res.sampleRate || 24000, 8000);
-    if (this.mediaBridge && typeof this.mediaBridge.sendAudio === 'function') {
-      this.mediaBridge.sendAudio(pcm8k);
+    let pcm8k = null;
+    let res = null;
+    if (cacheKey && GREETING_AUDIO_CACHE.has(cacheKey)) {
+      pcm8k = GREETING_AUDIO_CACHE.get(cacheKey);
+      res = { audio: pcm8k, sampleRate: 8000, format: 'pcm', characters: sentence.length, cached: true };
+    } else {
+      res = await this.ttsAdapter.synthesize(sentence, { format: 'pcm', sampleRate: 24000, signal });
+      if (!this.isActive || gen !== this.turnGeneration || signal?.aborted) return null;
+      pcm8k = resamplePcm16(res.audio, res.sampleRate || 24000, 8000, this.resamplers);
+      if (cacheKey && pcm8k && pcm8k.length > 0) {
+        GREETING_AUDIO_CACHE.set(cacheKey, pcm8k);
+      }
     }
+
+    if (this.mediaBridge) {
+      if (typeof this.mediaBridge.pushAudioChunk === 'function') {
+        if (typeof this.mediaBridge.startPlaybackStream === 'function' && !this.mediaBridge.isPlaying) {
+          this.mediaBridge.startPlaybackStream();
+        }
+        this.mediaBridge.pushAudioChunk(pcm8k);
+        if (endStream && typeof this.mediaBridge.endPlaybackStream === 'function') {
+          this.mediaBridge.endPlaybackStream();
+        }
+      } else if (typeof this.mediaBridge.sendAudio === 'function') {
+        this.mediaBridge.sendAudio(pcm8k);
+      }
+    }
+    this.liveMonitor?.pushAgentAudio(pcm8k);
+    console.log(`[${this.callId}] 🔊 [PIPELINE TTS] "${sentence}" (${pcm8k.length}B @ 8kHz${res?.cached ? ', cached' : ''})`);
     this.emit('audio_out', { callId: this.callId, sentence, bytes: pcm8k.length, generation: gen });
     return res;
+  }
+
+  getCallInfo(includeTranscript = false) {
+    const durationSec = this.startedAt ? Math.floor((Date.now() - this.startedAt) / 1000) : 0;
+    return {
+      callId: this.callId,
+      channelUuid: this.channelUuid,
+      tenantId: this.tenant?.id || 'default',
+      caller: this.caller,
+      called: this.called,
+      durationSec,
+      stsEngine: 'pipeline',
+      turnsCount: this.turnMetrics.length,
+      pipelineMetrics: this.turnMetrics,
+      ...(includeTranscript ? { transcript: this.transcript } : {}),
+    };
   }
 
   async _executeTool(name, args = {}) {
@@ -476,6 +678,11 @@ class ModularPipelineBridge extends EventEmitter {
       clearTimeout(this.maxDurationTimer);
       this.maxDurationTimer = null;
     }
+    if (this.liveMonitor && typeof this.liveMonitor.stop === 'function') {
+      try {
+        this.liveMonitor.stop();
+      } catch {}
+    }
     if (this.activeAbortController) {
       try {
         this.activeAbortController.abort(new Error(`call_terminated:${reason}`));
@@ -484,8 +691,10 @@ class ModularPipelineBridge extends EventEmitter {
     }
     if (this.mediaBridge) {
       try {
+        if (typeof this.mediaBridge.killAudio === 'function') this.mediaBridge.killAudio();
         if (typeof this.mediaBridge.clearAudioBuffer === 'function') this.mediaBridge.clearAudioBuffer();
-        if (typeof this.mediaBridge.close === 'function') this.mediaBridge.close();
+        if (typeof this.mediaBridge.stop === 'function') void Promise.resolve(this.mediaBridge.stop()).catch(() => {});
+        else if (typeof this.mediaBridge.close === 'function') this.mediaBridge.close();
       } catch {}
     }
 
@@ -521,9 +730,96 @@ class ModularPipelineBridge extends EventEmitter {
     }
   }
 
+  /**
+   * Aguarda a abertura do WebSocket de áudio do mod_audio_fork antes de enviar
+   * chunks da saudação em cache, evitando descarte silencioso dos primeiros pacotes.
+   */
+  _waitForMediaReady(timeoutMs = 1500) {
+    if (!this.isActive || !this.mediaBridge || this.mediaBridge.stopped) {
+      return Promise.resolve();
+    }
+    if (this.mediaBridge.socket?.readyState === 1) {
+      return Promise.resolve();
+    }
+    if (!('socket' in this.mediaBridge) || typeof this.mediaBridge.once !== 'function') {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.mediaBridge?.removeListener?.('connected', done);
+        this.mediaBridge?.removeListener?.('stopped', done);
+        this.mediaBridge?.removeListener?.('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      this.mediaBridge.once('connected', done);
+      this.mediaBridge.once('stopped', done);
+      this.mediaBridge.once('close', done);
+    });
+  }
+
   stop(reason = 'stopped') {
     this.terminateCall(reason);
   }
 }
 
-module.exports = { ModularPipelineBridge, computePcm16Rms, resamplePcm16 };
+const WHISPER_SILENCE_PHRASES = [
+  'legendas pela comunidade',
+  'amara.org',
+  'legendado por',
+  'obrigado por assistir',
+  'obrigada por assistir',
+  'até o próximo vídeo',
+  'se inscreva',
+  'inscreva-se',
+  'curta e compartilhe',
+  'subtitles by',
+  'thanks for watching',
+  'sous-titres',
+  '[música]',
+  '[aplausos]',
+  '[risos]',
+];
+
+/**
+ * Detecta alucinações típicas do Whisper em silêncio/ruído de linha (loops
+ * repetitivos como "O que é o que é..." ou frases padrão de legenda).
+ */
+function isWhisperHallucination(text) {
+  const clean = String(text || '').trim();
+  if (!clean || !/[\p{L}\p{N}]/u.test(clean)) return true;
+
+  const lower = clean.toLowerCase();
+  if (WHISPER_SILENCE_PHRASES.some((phrase) => lower.includes(phrase))) {
+    return true;
+  }
+
+  const words = lower.match(/[\p{L}\p{N}]+/gu) || [];
+  if (words.length === 0) return true;
+  if (words.length >= 6 && new Set(words).size / words.length < 0.35) {
+    return true;
+  }
+
+  for (let n = 1; n <= 3; n++) {
+    if (words.length < n * 4) continue;
+    for (let i = 0; i <= words.length - n * 4; i++) {
+      const gram = words.slice(i, i + n).join(' ');
+      let repeats = 1;
+      while (i + (repeats + 1) * n <= words.length) {
+        const nextGram = words.slice(i + repeats * n, i + (repeats + 1) * n).join(' ');
+        if (nextGram !== gram) break;
+        repeats++;
+        if (repeats >= 4) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+module.exports = { ModularPipelineBridge, computePcm16Rms, resamplePcm16, isWhisperHallucination };

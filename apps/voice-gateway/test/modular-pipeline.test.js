@@ -3,7 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { SentenceChunker } = require('../media/pipeline/sentence-chunker');
-const { ModularPipelineBridge } = require('../media/pipeline/modular-pipeline-bridge');
+const {
+  ModularPipelineBridge,
+  isWhisperHallucination,
+} = require('../media/pipeline/modular-pipeline-bridge');
 const { normalizeStsEngine } = require('../utils/openai-session-params');
 const { redactTenant } = require('../utils/voll-contract');
 const { AiCostTracker } = require('../utils/ai-cost-tracker');
@@ -201,6 +204,149 @@ test('ModularPipelineBridge executa barge-in < 300ms cancelando stream LLM/TTS e
   assert.equal(executedTools.length, 1);
   assert.equal(executedTools[0].name, 'transferHuman');
   assert.equal(m2.estimatedCostUsd.total, 0); // 100% open source (whisper_local + ollama + kokoro)
+
+  bridge.terminateCall('test_done');
+});
+
+test('isWhisperHallucination detecta alucinações repetitivas e frases de silêncio em pt-BR', () => {
+  assert.equal(
+    isWhisperHallucination('O que é o que é o que é o que é o que é o que é'),
+    true
+  );
+  assert.equal(isWhisperHallucination('Legendas pela comunidade Amara.org'), true);
+  assert.equal(isWhisperHallucination('Obrigado por assistir!'), true);
+  assert.equal(isWhisperHallucination('Quero conhecer os planos da Voll'), false);
+  assert.equal(isWhisperHallucination('Sim, pode transferir para o suporte'), false);
+});
+
+function makeToneFrame(amplitude = 4000, bytes = 320) {
+  const buf = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes; i += 2) {
+    buf.writeInt16LE(i % 4 === 0 ? amplitude : -amplitude, i);
+  }
+  return buf;
+}
+
+test('ModularPipelineBridge VAD ignora pico isolado de ruído e força flush em maxUtteranceMs', async () => {
+  const transcribed = [];
+  const bridge = new ModularPipelineBridge(
+    { id: 't-vad', stsEngine: 'pipeline', skipInitialGreeting: true },
+    {},
+    {
+      maxUtteranceMs: 400,
+      sttAdapter: {
+        provider: 'whisper_local',
+        async transcribe(pcm) {
+          transcribed.push(pcm.length);
+          return { text: '', durationSec: 0.4, provider: 'whisper_local' };
+        },
+      },
+      llmAdapter: {
+        provider: 'ollama',
+        async streamChat() {
+          return { text: 'Ok.', toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } };
+        },
+      },
+      ttsAdapter: {
+        provider: 'kokoro',
+        async synthesize() {
+          return { audio: Buffer.alloc(320), sampleRate: 24000, format: 'pcm', characters: 3 };
+        },
+      },
+    },
+  );
+
+  await bridge.start({
+    callId: 'call-vad-1',
+    mediaBridge: { sendAudio: () => {}, clearAudioBuffer: () => {}, close: () => {} },
+  });
+
+  const loud = makeToneFrame(4000, 320);
+  const silence = Buffer.alloc(320);
+
+  // 10 frames de fala (200ms) -> entra em LISTENING
+  for (let i = 0; i < 10; i++) bridge.handleIncomingAudio(loud, 20);
+  assert.equal(bridge.state, 'LISTENING');
+
+  // 13 frames de silêncio (260ms) + 1 pico isolado de ruído + 13 frames de silêncio (260ms)
+  for (let i = 0; i < 13; i++) bridge.handleIncomingAudio(silence, 20);
+  bridge.handleIncomingAudio(loud, 20); // pico único não deve zerar silenceMs
+  for (let i = 0; i < 13; i++) bridge.handleIncomingAudio(silence, 20);
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(transcribed.length, 1);
+
+  // Ruído contínuo acima de maxUtteranceMs (400ms) também deve descarregar para STT
+  for (let i = 0; i < 22; i++) bridge.handleIncomingAudio(loud, 20);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(transcribed.length, 2);
+
+  bridge.terminateCall('test_done');
+});
+
+test('ModularPipelineBridge fala confirmação quando LLM aciona transferHuman sem texto', async () => {
+  const spoken = [];
+  const apiCalls = [];
+  const bridge = new ModularPipelineBridge(
+    {
+      id: 't-xfer',
+      stsEngine: 'pipeline',
+      skipInitialGreeting: true,
+      transferExtension: '1001',
+    },
+    {},
+    {
+      transferDelayMs: 10,
+      sttAdapter: {
+        provider: 'whisper_local',
+        async transcribe() {
+          return { text: 'Quero falar com alguém', durationSec: 1.0, provider: 'whisper_local' };
+        },
+      },
+      llmAdapter: {
+        provider: 'ollama',
+        async streamChat() {
+          return {
+            text: '',
+            toolCalls: [{ id: 'tc1', name: 'transferHuman', arguments: '{"reason":"atendente"}' }],
+            usage: { promptTokens: 10, completionTokens: 5 },
+          };
+        },
+      },
+      ttsAdapter: {
+        provider: 'kokoro',
+        async synthesize(text) {
+          spoken.push(text);
+          return { audio: Buffer.alloc(640), sampleRate: 24000, format: 'pcm', characters: text.length };
+        },
+      },
+    },
+  );
+
+  await bridge.start({
+    callId: 'call-xfer-1',
+    endpoint: {
+      uuid: 'chan-123',
+      async api(cmd) {
+        apiCalls.push(cmd);
+        return '+OK';
+      },
+    },
+    mediaBridge: {
+      channelUuid: 'chan-123',
+      start: async () => {},
+      pushAudioChunk: () => {},
+      endPlaybackStream: () => {},
+      killAudio: () => {},
+      stop: async () => {},
+    },
+  });
+
+  await bridge.processUtterance(Buffer.alloc(3200), 8000);
+  assert.deepEqual(spoken, ['Claro, vou transferir você para um atendente agora.']);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(apiCalls.length, 1);
+  assert.match(apiCalls[0], /^uuid_transfer chan-123 1001 XML default$/);
 
   bridge.terminateCall('test_done');
 });
