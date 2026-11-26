@@ -1425,8 +1425,45 @@ export async function telephonyRoutes(app: FastifyInstance) {
 
   app.post('/telephony/tenants/pipeline-health', manageGuard, async (req) => {
     const body = (req.body ?? {}) as { tenantId?: string; pipelineConfig?: Record<string, any> };
-    return proxyJson(req.user.ws, '/v1/tenants/pipeline-health', jsonInit('POST', body));
+    return proxyJson(actor(req).workspaceId, '/v1/tenants/pipeline-health', jsonInit('POST', body));
   });
+
+  app.post('/telephony/tenants/provider-health', manageGuard, async (req) => {
+    const body = (req.body ?? {}) as {
+      tenantId?: string;
+      stsEngine?: string;
+      inworldConfig?: Record<string, any>;
+      cartesiaConfig?: Record<string, any>;
+    };
+    return proxyJson(actor(req).workspaceId, '/v1/tenants/provider-health', jsonInit('POST', body));
+  });
+
+function redactTenantAuditPayload(body: Record<string, any> | undefined | null) {
+  const b = body ?? {};
+  const stripObjKey = (obj: any, ...keys: string[]) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    const copy = { ...obj };
+    for (const k of keys) {
+      if (k in copy) copy[k] = undefined;
+    }
+    return copy;
+  };
+  return {
+    ...b,
+    openaiApiKey: undefined,
+    elevenlabsApiKey: undefined,
+    inworldConfig: stripObjKey(b.inworldConfig, 'apiKey'),
+    cartesiaConfig: stripObjKey(b.cartesiaConfig, 'apiKey', 'llmApiKey'),
+    pipelineConfig: b.pipelineConfig
+      ? {
+          ...b.pipelineConfig,
+          stt: stripObjKey(b.pipelineConfig.stt, 'apiKey'),
+          llm: stripObjKey(b.pipelineConfig.llm, 'apiKey'),
+          tts: stripObjKey(b.pipelineConfig.tts, 'apiKey'),
+        }
+      : b.pipelineConfig,
+  };
+}
 
   app.post('/telephony/tenants', manageGuard, async (req) => {
     const a = actor(req);
@@ -1440,7 +1477,7 @@ export async function telephonyRoutes(app: FastifyInstance) {
     const r = await proxyJson(a.workspaceId, '/v1/tenants', jsonInit('POST', body));
     const savedId = String(r?.tenant?.id || r?.id || rid || '');
     if (savedId) await upsertResourceOwnership('agent', savedId, a.workspaceId, false);
-    await audit(getPool(), a, 'telephony.tenant_upsert', 'tenant', savedId || 'new', { after: { ...body, openaiApiKey: undefined, elevenlabsApiKey: undefined } });
+    await audit(getPool(), a, 'telephony.tenant_upsert', 'tenant', savedId || 'new', { after: redactTenantAuditPayload(body) });
     return r;
   });
 
@@ -1450,7 +1487,7 @@ export async function telephonyRoutes(app: FastifyInstance) {
     await assertCanCreateOrModifyResource('agent', req.params.id, a.workspaceId, a.role);
     const r = await proxyJson(a.workspaceId, `/v1/tenants/${enc(req.params.id)}`, jsonInit('PUT', req.body ?? {}));
     await upsertResourceOwnership('agent', req.params.id, a.workspaceId, false);
-    await audit(getPool(), a, 'telephony.tenant_upsert', 'tenant', req.params.id, { after: { ...(req.body ?? {}), openaiApiKey: undefined, elevenlabsApiKey: undefined } });
+    await audit(getPool(), a, 'telephony.tenant_upsert', 'tenant', req.params.id, { after: redactTenantAuditPayload(req.body ?? {}) });
     return r;
   });
 
@@ -2175,6 +2212,82 @@ export async function telephonyRoutes(app: FastifyInstance) {
           .header('Content-Type', res.headers.get('content-type') || 'audio/wav')
           .header('Cache-Control', 'no-store')
           .send(buf);
+      }
+
+      if (engine === 'inworld' || engine === 'cartesia') {
+        const wsId = actor(req).workspaceId;
+        try {
+          const gwPreview = await proxyJson(wsId, '/v1/tenants/voice-preview', jsonInit('POST', req.body ?? {}));
+          if (gwPreview?.audioBase64) {
+            const buf = Buffer.from(String(gwPreview.audioBase64), 'base64');
+            return reply
+              .header('Content-Type', gwPreview.contentType || 'audio/wav')
+              .header('Cache-Control', 'no-store')
+              .send(buf);
+          }
+        } catch {
+          // Fallback direto abaixo se o gateway estiver offline e a chave vier no request/env da API
+        }
+
+        if (engine === 'inworld') {
+          const rawKey = typeof (req.body as any)?.apiKey === 'string' ? (req.body as any).apiKey.trim() : '';
+          const inworldKey = rawKey && !rawKey.includes('...') && !rawKey.startsWith('••••') ? rawKey : (process.env.INWORLD_API_KEY?.trim() || '');
+          if (!inworldKey) {
+            return reply.code(503).send({ error: 'INWORLD_API_KEY não configurada no servidor ou no agente.' });
+          }
+          const ttsRes = await fetch('https://api.inworld.ai/tts/v1/voice', {
+            method: 'POST',
+            headers: { Authorization: `Basic ${inworldKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: input,
+              voiceId: rawVoice || 'Clive',
+              modelId: String(req.body?.model || 'inworld-tts-2').trim(),
+              audioConfig: { audioEncoding: 'LINEAR16', speakingRate: Math.min(1.5, Math.max(0.5, speed)) },
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!ttsRes.ok) {
+            const errText = await ttsRes.text().catch(() => '');
+            return reply.code(ttsRes.status).send({ error: errText.slice(0, 200) || `Erro Inworld TTS (${ttsRes.status})` });
+          }
+          const ct = ttsRes.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const json = await ttsRes.json().catch(() => ({}));
+            const buf = Buffer.from(String(json?.audioContent || json?.audio || ''), 'base64');
+            return reply.header('Content-Type', 'audio/wav').header('Cache-Control', 'no-store').send(buf);
+          }
+          const buf = Buffer.from(await ttsRes.arrayBuffer());
+          return reply.header('Content-Type', ct || 'audio/wav').header('Cache-Control', 'no-store').send(buf);
+        }
+
+        const rawKey = typeof (req.body as any)?.apiKey === 'string' ? (req.body as any).apiKey.trim() : '';
+        const cartesiaKey = rawKey && !rawKey.includes('...') && !rawKey.startsWith('••••') ? rawKey : (process.env.CARTESIA_API_KEY?.trim() || '');
+        if (!cartesiaKey) {
+          return reply.code(503).send({ error: 'CARTESIA_API_KEY não configurada no servidor ou no agente.' });
+        }
+        const apiVersion = String((req.body as any)?.apiVersion || process.env.CARTESIA_API_VERSION || '2026-08-14').trim();
+        const ttsRes = await fetch('https://api.cartesia.ai/tts/bytes', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cartesiaKey}`,
+            'Cartesia-Version': apiVersion,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model_id: String(req.body?.model || 'sonic-3.6').trim(),
+            transcript: input,
+            voice: { mode: 'id', id: rawVoice || 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4' },
+            language: String((req.body as any)?.language || 'pt'),
+            output_format: { container: 'wav', encoding: 'pcm_s16le', sample_rate: 24000 },
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!ttsRes.ok) {
+          const errText = await ttsRes.text().catch(() => '');
+          return reply.code(ttsRes.status).send({ error: errText.slice(0, 200) || `Erro Cartesia TTS (${ttsRes.status})` });
+        }
+        const buf = Buffer.from(await ttsRes.arrayBuffer());
+        return reply.header('Content-Type', 'audio/wav').header('Cache-Control', 'no-store').send(buf);
       }
 
       if (engine === 'elevenlabs') {

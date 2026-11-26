@@ -118,15 +118,22 @@ function checkOrderAgainstTenant(order, tenant) {
 function redactTenant(t) {
   if (!t) return t;
   const mask = (k) => (k ? `${String(k).slice(0, 7)}...${String(k).slice(-4)}` : null);
+  const tailMask = (rawKey) => {
+    const clean = typeof rawKey === 'string' ? rawKey.trim() : '';
+    return {
+      hasKey: Boolean(clean),
+      masked: clean ? (clean.length <= 4 ? '***' : `••••${clean.slice(-4)}`) : null,
+    };
+  };
   let pipelineConfig = t.pipelineConfig || null;
   if (pipelineConfig && typeof pipelineConfig === 'object') {
     const redactLayer = (layer) => {
       if (!layer || typeof layer !== 'object') return layer;
       const copy = { ...layer };
-      const rawKey = typeof copy.apiKey === 'string' ? copy.apiKey.trim() : '';
+      const { hasKey, masked } = tailMask(copy.apiKey);
       delete copy.apiKey;
-      copy.hasApiKey = Boolean(rawKey);
-      copy.apiKeyMasked = rawKey ? (rawKey.length <= 4 ? '***' : `••••${rawKey.slice(-4)}`) : null;
+      copy.hasApiKey = hasKey;
+      copy.apiKeyMasked = masked;
       return copy;
     };
     pipelineConfig = {
@@ -136,11 +143,35 @@ function redactTenant(t) {
       tts: redactLayer(pipelineConfig.tts),
     };
   }
+  let inworldConfig = t.inworldConfig || null;
+  if (inworldConfig && typeof inworldConfig === 'object') {
+    const copy = { ...inworldConfig };
+    const { hasKey, masked } = tailMask(copy.apiKey);
+    delete copy.apiKey;
+    copy.hasApiKey = Boolean(copy.hasApiKey || hasKey);
+    copy.apiKeyMasked = copy.apiKeyMasked || masked;
+    inworldConfig = copy;
+  }
+  let cartesiaConfig = t.cartesiaConfig || null;
+  if (cartesiaConfig && typeof cartesiaConfig === 'object') {
+    const copy = { ...cartesiaConfig };
+    const main = tailMask(copy.apiKey);
+    const llm = tailMask(copy.llmApiKey);
+    delete copy.apiKey;
+    delete copy.llmApiKey;
+    copy.hasApiKey = Boolean(copy.hasApiKey || main.hasKey);
+    copy.apiKeyMasked = copy.apiKeyMasked || main.masked;
+    copy.hasLlmApiKey = Boolean(copy.hasLlmApiKey || llm.hasKey);
+    copy.llmApiKeyMasked = copy.llmApiKeyMasked || llm.masked;
+    cartesiaConfig = copy;
+  }
   return {
     ...t,
     openaiApiKey: mask(t.openaiApiKey),
     elevenlabsApiKey: mask(t.elevenlabsApiKey),
     ...(pipelineConfig ? { pipelineConfig } : {}),
+    ...(inworldConfig ? { inworldConfig } : {}),
+    ...(cartesiaConfig ? { cartesiaConfig } : {}),
   };
 }
 

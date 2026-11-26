@@ -309,7 +309,7 @@ export async function loadSetupSnapshot(
       id: String(a.id),
       name: a.name,
       active: a.active !== false,
-      engineValid: ['openai', 'openai_live', 'elevenlabs'].includes(String(a.stsEngine || 'openai')),
+      engineValid: ['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia'].includes(String(a.stsEngine || 'openai')),
     })),
     channels: connRows.map((c) => ({
       id: c.id,

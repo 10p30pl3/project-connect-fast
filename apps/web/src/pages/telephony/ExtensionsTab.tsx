@@ -162,8 +162,23 @@ export function ExtensionsTab({ onDialExtension }: { onDialExtension?: () => voi
                         ? 'ElevenLabs STS'
                         : t.stsEngine === 'openai_live'
                           ? 'OpenAI Live'
-                          : 'OpenAI Realtime'}{' '}
-                      · {t.stsEngine === 'elevenlabs' ? (t.elevenlabsVoiceId || 'Rachel') : (t.voice || 'marin')}
+                          : t.stsEngine === 'pipeline'
+                            ? 'Pipeline Modular'
+                            : t.stsEngine === 'inworld'
+                              ? 'Inworld STS'
+                              : t.stsEngine === 'cartesia'
+                                ? 'Cartesia'
+                                : 'OpenAI Realtime'}{' '}
+                      ·{' '}
+                      {t.stsEngine === 'elevenlabs'
+                        ? t.elevenlabsVoiceId || 'Rachel'
+                        : t.stsEngine === 'inworld'
+                          ? t.inworldConfig?.voiceId || 'Clive'
+                          : t.stsEngine === 'cartesia'
+                            ? (t.cartesiaConfig?.mode === 'agent' ? (t.cartesiaConfig.agentId || 'Line Agent') : (t.cartesiaConfig?.voiceId || 'Sonic'))
+                            : t.stsEngine === 'pipeline'
+                              ? t.pipelineConfig?.tts?.voiceId || 'pf_dora'
+                              : t.voice || 'marin'}
                     </div>
                   </div>
                 </div>

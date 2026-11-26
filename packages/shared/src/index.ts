@@ -935,6 +935,110 @@ export const SquadAgentSchema = z.object({
   handoffHint: z.string().max(300).optional(),
 });
 
+export const STS_ENGINES = ['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia'] as const;
+export type StsEngine = (typeof STS_ENGINES)[number];
+export const STS_ENGINE_LABEL: Record<StsEngine, string> = {
+  openai: 'OpenAI Realtime',
+  openai_live: 'OpenAI Live',
+  elevenlabs: 'ElevenLabs STS',
+  pipeline: 'Pipeline Modular (Open Source / Custom)',
+  inworld: 'Inworld STS (Realtime)',
+  cartesia: 'Cartesia (Line / Sonic + Ink)',
+};
+
+export const PIPELINE_LLM_PROVIDERS = ['openai', 'ollama', 'vllm', 'gemini', 'groq', 'openai_compatible'] as const;
+export type PipelineLlmProvider = (typeof PIPELINE_LLM_PROVIDERS)[number];
+
+// ---------------------------------------------------------------------------
+// Novos Motores STS / Tempo Real (Inworld STS e Cartesia)
+// ---------------------------------------------------------------------------
+export const INWORLD_TTS_MODELS = [
+  'inworld-tts-2',
+  'inworld-tts-2-flash',
+  'inworld-tts-1.5-max',
+  'inworld-tts-1.5-mini',
+] as const;
+export type InworldTtsModel = (typeof INWORLD_TTS_MODELS)[number];
+
+export const InworldConfigSchema = z.object({
+  model: z.string().min(1).max(120).optional().default('openai/gpt-4o-mini'),
+  voiceId: z.string().min(1).max(120).optional().default('Clive'),
+  ttsModel: z.enum(INWORLD_TTS_MODELS).optional().default('inworld-tts-2'),
+  speed: z.number().min(0.5).max(1.5).optional().default(1.0),
+  vadType: z.enum(['semantic_vad', 'server_vad']).optional().default('semantic_vad'),
+  vadEagerness: z.enum(['low', 'medium', 'high', 'auto']).optional().default('medium'),
+  interruptResponse: z.boolean().optional().default(true),
+  apiKey: z.string().max(400).optional(),
+  hasApiKey: z.boolean().optional(),
+  apiKeyMasked: z.string().max(80).nullable().optional(),
+});
+export type InworldConfig = z.infer<typeof InworldConfigSchema>;
+
+export const DEFAULT_INWORLD_CONFIG: InworldConfig = {
+  model: 'openai/gpt-4o-mini',
+  voiceId: 'Clive',
+  ttsModel: 'inworld-tts-2',
+  speed: 1.0,
+  vadType: 'semantic_vad',
+  vadEagerness: 'medium',
+  interruptResponse: true,
+};
+
+export const CARTESIA_MODES = ['direct', 'agent'] as const;
+export type CartesiaMode = (typeof CARTESIA_MODES)[number];
+
+export const CARTESIA_TTS_MODELS = ['sonic-3.6', 'sonic-3', 'sonic-2', 'sonic-turbo'] as const;
+export type CartesiaTtsModel = (typeof CARTESIA_TTS_MODELS)[number];
+
+export const CARTESIA_STT_MODELS = ['ink-2', 'ink-whisper'] as const;
+export type CartesiaSttModel = (typeof CARTESIA_STT_MODELS)[number];
+
+export const CartesiaConfigSchema = z
+  .object({
+    mode: z.enum(CARTESIA_MODES).default('direct'),
+    agentId: z.string().max(120).nullable().optional().default(null),
+    voiceId: z.string().min(1).max(120).optional().default('db6b0ed5-d5d3-463d-ae85-518a07d3c2b4'),
+    ttsModel: z.enum(CARTESIA_TTS_MODELS).optional().default('sonic-3.6'),
+    speed: z.number().min(0.5).max(1.5).optional().default(1.0),
+    emotion: z.string().max(60).nullable().optional().default('neutral'),
+    sttModel: z.enum(CARTESIA_STT_MODELS).optional().default('ink-2'),
+    language: z.enum(['pt', 'en', 'es', 'auto']).optional().default('pt'),
+    llmProvider: z.enum(PIPELINE_LLM_PROVIDERS).optional().default('openai'),
+    llmModel: z.string().min(1).max(120).optional().default('gpt-4o-mini'),
+    llmBaseUrl: z.string().max(300).optional(),
+    llmApiKey: z.string().max(400).optional(),
+    hasLlmApiKey: z.boolean().optional(),
+    llmApiKeyMasked: z.string().max(80).nullable().optional(),
+    apiVersion: z.string().max(20).optional().default('2026-08-14'),
+    apiKey: z.string().max(400).optional(),
+    hasApiKey: z.boolean().optional(),
+    apiKeyMasked: z.string().max(80).nullable().optional(),
+  })
+  .superRefine((cfg, ctx) => {
+    if (cfg.mode === 'agent' && (!cfg.agentId || !cfg.agentId.trim())) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['agentId'],
+        message: 'Informe o ID do agente gerenciado na Cartesia no modo agent',
+      });
+    }
+  });
+export type CartesiaConfig = z.infer<typeof CartesiaConfigSchema>;
+
+export const DEFAULT_CARTESIA_CONFIG: CartesiaConfig = {
+  mode: 'direct',
+  agentId: null,
+  voiceId: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4',
+  ttsModel: 'sonic-3.6',
+  speed: 1.0,
+  emotion: 'neutral',
+  sttModel: 'ink-2',
+  language: 'pt',
+  llmProvider: 'openai',
+  llmModel: 'gpt-4o-mini',
+  apiVersion: '2026-08-14',
+};
+
 /**
  * Agente de voz cadastrado na Conexão de voz do Voll Plan (cadastro único, fase 3 da consolidação).
  * Não carrega credenciais: chaves da OpenAI/ElevenLabs ficam no ambiente do gateway.
@@ -942,11 +1046,13 @@ export const SquadAgentSchema = z.object({
 export const VoiceAgentSchema = z
   .object({
     name: z.string().min(1, 'Informe o nome do agente').max(120),
-    engine: z.enum(['openai', 'elevenlabs']).default('openai'),
+    engine: z.enum(STS_ENGINES).default('openai'),
     openaiModel: z.string().max(80).optional(),
     voice: z.string().max(80).optional(),
     elevenlabsVoiceId: z.string().max(80).optional(),
     elevenlabsModel: z.string().max(80).optional(),
+    inworldConfig: InworldConfigSchema.optional(),
+    cartesiaConfig: CartesiaConfigSchema.optional(),
     instructions: z.string().min(20, 'Descreva o roteiro do agente (mínimo de 20 caracteres)').max(20000),
     greeting: z.string().max(1000).optional(),
     firstMessageMode: z.enum(['assistant-speaks-first', 'assistant-waits-for-user']).default('assistant-speaks-first'),
@@ -992,15 +1098,6 @@ export const VoiceAgentSchema = z
   });
 export type VoiceAgent = z.infer<typeof VoiceAgentSchema>;
 
-export const STS_ENGINES = ['openai', 'openai_live', 'elevenlabs', 'pipeline'] as const;
-export type StsEngine = (typeof STS_ENGINES)[number];
-export const STS_ENGINE_LABEL: Record<StsEngine, string> = {
-  openai: 'OpenAI Realtime',
-  openai_live: 'OpenAI Live',
-  elevenlabs: 'ElevenLabs STS',
-  pipeline: 'Pipeline Modular (Open Source / Custom)',
-};
-
 /**
  * Agente publicado no gateway (`PUT /v1/tenants/:connectionId`). O tenant do gateway passa a ser a
  * conexão de voz do Voll Plan, que pertence a um único workspace.
@@ -1033,6 +1130,8 @@ export const VoiceAgentTenantSchema = z
     elevenlabsSimilarityBoost: z.number().min(0).max(1).optional(),
     elevenlabsSpeed: z.number().min(0.7).max(1.2).optional(),
     elevenlabsOptimizeLatency: z.number().int().min(0).max(4).optional(),
+    inworldConfig: InworldConfigSchema.optional(),
+    cartesiaConfig: CartesiaConfigSchema.optional(),
     instructions: z.string().min(20),
     greetingInstructions: z.string().nullable(),
     firstMessageMode: z.enum(['assistant-speaks-first', 'assistant-waits-for-user']).optional(),
@@ -1732,9 +1831,6 @@ export type MetaCoexistenceSyncRequest = z.infer<typeof MetaCoexistenceSyncReque
 // ---------------------------------------------------------------------------
 export const PIPELINE_STT_PROVIDERS = ['whisper_local', 'whisper_live', 'deepgram', 'openai_compatible'] as const;
 export type PipelineSttProvider = (typeof PIPELINE_STT_PROVIDERS)[number];
-
-export const PIPELINE_LLM_PROVIDERS = ['openai', 'ollama', 'vllm', 'gemini', 'groq', 'openai_compatible'] as const;
-export type PipelineLlmProvider = (typeof PIPELINE_LLM_PROVIDERS)[number];
 
 export const PIPELINE_TTS_PROVIDERS = ['kokoro', 'edge', 'piper', 'elevenlabs', 'openai_compatible'] as const;
 export type PipelineTtsProvider = (typeof PIPELINE_TTS_PROVIDERS)[number];

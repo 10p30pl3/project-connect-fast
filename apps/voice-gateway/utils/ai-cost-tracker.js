@@ -90,6 +90,69 @@ class AiCostTracker {
       };
     }
 
+    if (provider === 'inworld' || (model && String(model).startsWith('inworld-'))) {
+      const durationSec = Number(usage.durationSec || usage.audioDurationSec || 0);
+      const inTokens = Number(usage.input_tokens ?? usage.promptTokens ?? Math.round(durationSec * 20));
+      const outTokens = Number(usage.output_tokens ?? usage.completionTokens ?? Math.round(durationSec * 20));
+      const chars = Number(usage.ttsCharacters || usage.characters || 0);
+      const tokenCost = (inTokens * 0.15 + outTokens * 0.60) / 1_000_000;
+      const ttsCost = chars > 0 ? chars * 0.00001 : (durationSec / 60) * 0.03;
+      const costUsd = Number((tokenCost + ttsCost).toFixed(5));
+
+      return {
+        costUsd,
+        details: {
+          model: model || 'inworld-tts-2',
+          durationSec: Math.round(durationSec),
+          totalTokens: usage.total_tokens || inTokens + outTokens,
+          audioInputTokens: inTokens,
+          audioOutputTokens: outTokens,
+          textInputTokens: 0,
+          textOutputTokens: 0,
+          costAudioIn: Number(tokenCost.toFixed(5)),
+          costAudioOut: Number(ttsCost.toFixed(5)),
+          costTextIn: 0,
+          costTextOut: 0
+        }
+      };
+    }
+
+    if (provider === 'cartesia' || (model && (String(model).includes('sonic') || String(model).includes('ink')))) {
+      const durationSec = Number(usage.durationSec || usage.audioDurationSec || 0);
+      const sttMinutes = durationSec / 60;
+      const isManaged = String(usage.mode || '').toLowerCase() === 'agent';
+      const promptTokens = Number(usage.input_tokens ?? usage.promptTokens ?? 0);
+      const completionTokens = Number(usage.output_tokens ?? usage.completionTokens ?? 0);
+      const chars = Number(usage.ttsCharacters ?? usage.characters ?? 0);
+
+      let sttCost = sttMinutes * 0.004;
+      let llmCost = ((promptTokens * 0.15) + (completionTokens * 0.60)) / 1_000_000;
+      let ttsCost = chars > 0 ? chars * 0.000038 : sttMinutes * 0.025;
+      if (isManaged) {
+        sttCost = 0;
+        llmCost = 0;
+        ttsCost = sttMinutes * 0.05;
+      }
+      const costUsd = Number((sttCost + llmCost + ttsCost).toFixed(5));
+
+      return {
+        costUsd,
+        details: {
+          model: model || (isManaged ? 'cartesia-line-agent' : 'ink-2+sonic-3.6'),
+          durationSec: Math.round(durationSec),
+          totalTokens: usage.total_tokens || promptTokens + completionTokens || Math.round(durationSec * 30),
+          audioInputTokens: promptTokens,
+          audioOutputTokens: completionTokens,
+          textInputTokens: 0,
+          textOutputTokens: 0,
+          costAudioIn: Number(sttCost.toFixed(5)),
+          costAudioOut: Number(ttsCost.toFixed(5)),
+          costTextIn: 0,
+          costTextOut: Number(llmCost.toFixed(5))
+        }
+      };
+    }
+
     const pricing = PRICING_PER_1M[model] || PRICING_PER_1M['gpt-realtime-2.1-mini'];
 
     const inDetails = usage.input_token_details || {};
@@ -153,7 +216,9 @@ class AiCostTracker {
     if (this.logs.length > 5000) {
       this.logs = this.logs.slice(-5000);
     }
-    writeJsonList(this.file, this.logs);
+    if (this.file) {
+      writeJsonList(this.file, this.logs);
+    }
     return record;
   }
 
@@ -209,24 +274,17 @@ class AiCostTracker {
       monthCallsCount: p.monthCallsSet.size
     }));
 
-    // Garante que OpenAI e ElevenLabs estejam sempre presentes no catálogo de provedores
-    if (!providersArray.find(p => p.provider === 'openai')) {
-      providersArray.push({
-        provider: 'openai',
-        monthUsd: 0.0000,
-        allTimeUsd: 0.0000,
-        monthTokens: 0,
-        monthCallsCount: 0
-      });
-    }
-    if (!providersArray.find(p => p.provider === 'elevenlabs')) {
-      providersArray.push({
-        provider: 'elevenlabs',
-        monthUsd: 0.0000,
-        allTimeUsd: 0.0000,
-        monthTokens: 0,
-        monthCallsCount: 0
-      });
+    // Garante que OpenAI, ElevenLabs, Inworld e Cartesia estejam sempre presentes no catálogo de provedores
+    for (const pid of ['openai', 'elevenlabs', 'inworld', 'cartesia']) {
+      if (!providersArray.find(p => p.provider === pid)) {
+        providersArray.push({
+          provider: pid,
+          monthUsd: 0.0000,
+          allTimeUsd: 0.0000,
+          monthTokens: 0,
+          monthCallsCount: 0
+        });
+      }
     }
 
     return {

@@ -1,0 +1,437 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('events');
+const WebSocket = require('ws');
+const InworldS2SBridge = require('../media/inworld-s2s-bridge');
+const CartesiaS2SBridge = require('../media/cartesia-s2s-bridge');
+const { ModularPipelineBridge } = require('../media/pipeline/modular-pipeline-bridge');
+const { normalizeStsEngine, buildInworldSessionUpdate } = require('../utils/openai-session-params');
+const { redactTenant } = require('../utils/voll-contract');
+const { AiCostTracker } = require('../utils/ai-cost-tracker');
+const { linear16ToMulaw } = require('../utils/audio-resampler');
+const tenantManager = require('../utils/tenant-manager');
+
+function startMockWsServer(onConnection) {
+  return new Promise((resolve) => {
+    const wss = new WebSocket.WebSocketServer({ port: 0 }, () => {
+      const addr = wss.address();
+      resolve({
+        wss,
+        url: `ws://127.0.0.1:${addr.port}`,
+        close: () =>
+          new Promise((r) => {
+            for (const client of wss.clients) {
+              try { client.terminate(); } catch {}
+            }
+            wss.close(() => r());
+          }),
+      });
+    });
+    wss.on('connection', onConnection);
+  });
+}
+
+function createFakeMediaBridge() {
+  const bridge = new EventEmitter();
+  bridge.isPlaying = false;
+  bridge.chunks = [];
+  bridge.killCount = 0;
+  bridge.stopped = false;
+  bridge.startPlaybackStream = () => { bridge.isPlaying = true; };
+  bridge.pushAudioChunk = (buf) => { bridge.isPlaying = true; bridge.chunks.push(buf); };
+  bridge.endPlaybackStream = () => { bridge.isPlaying = false; };
+  bridge.killAudio = () => { bridge.isPlaying = false; bridge.killCount += 1; };
+  bridge.clearPlaybackBuffer = () => { bridge.chunks = []; };
+  bridge.sendEvent = () => {};
+  bridge.stop = async () => { bridge.stopped = true; };
+  return bridge;
+}
+
+test('normalizeStsEngine e buildInworldSessionUpdate suportam inworld e cartesia sem quebrar existentes', () => {
+  assert.equal(normalizeStsEngine('inworld'), 'inworld');
+  assert.equal(normalizeStsEngine('cartesia'), 'cartesia');
+  assert.equal(normalizeStsEngine('openai'), 'openai');
+  assert.equal(normalizeStsEngine('elevenlabs'), 'elevenlabs');
+  assert.equal(normalizeStsEngine('pipeline'), 'pipeline');
+
+  const payload = buildInworldSessionUpdate({
+    instructions: 'Atenda em português.',
+    inworldConfig: {
+      model: 'openai/gpt-4o-mini',
+      voiceId: 'Clive',
+      ttsModel: 'inworld-tts-2',
+      speed: 1.1,
+      vadType: 'semantic_vad',
+      vadEagerness: 'high',
+      interruptResponse: true,
+    },
+  });
+  assert.equal(payload.type, 'session.update');
+  assert.equal(payload.session.audio.output.model, 'inworld-tts-2');
+  assert.equal(payload.session.audio.output.voice, 'Clive');
+  assert.equal(payload.session.audio.input.turn_detection.type, 'semantic_vad');
+  assert.equal(payload.session.audio.input.turn_detection.eagerness, 'high');
+});
+
+test('redactTenant e tenantManager preservam e mascaram credenciais de Inworld e Cartesia', () => {
+  const redacted = redactTenant({
+    id: 'agent-mask-test',
+    stsEngine: 'cartesia',
+    inworldConfig: { apiKey: 'inw_secret_abcd1234', voiceId: 'Clive' },
+    cartesiaConfig: { mode: 'direct', apiKey: 'car_secret_9876', llmApiKey: 'sk-llm-4321', voiceId: 'v1' },
+  });
+  assert.equal(redacted.inworldConfig.apiKey, undefined);
+  assert.equal(redacted.inworldConfig.hasApiKey, true);
+  assert.equal(redacted.inworldConfig.apiKeyMasked, '••••1234');
+  assert.equal(redacted.cartesiaConfig.apiKey, undefined);
+  assert.equal(redacted.cartesiaConfig.apiKeyMasked, '••••9876');
+  assert.equal(redacted.cartesiaConfig.llmApiKey, undefined);
+  assert.equal(redacted.cartesiaConfig.llmApiKeyMasked, '••••4321');
+
+  const id = `unit-secret-${Date.now()}`;
+  const saved1 = tenantManager.upsertTenant({
+    id,
+    name: 'Teste Segredo',
+    stsEngine: 'cartesia',
+    instructions: 'Atenda o cliente educadamente em PT-BR.',
+    cartesiaConfig: { mode: 'direct', apiKey: 'sk-cartesia-real-9999', llmApiKey: 'sk-llm-real-7777' },
+  });
+  assert.equal(saved1.cartesiaConfig.apiKey, 'sk-cartesia-real-9999');
+
+  const saved2 = tenantManager.upsertTenant({
+    id,
+    stsEngine: 'cartesia',
+    cartesiaConfig: { mode: 'direct', apiKey: '••••9999', llmApiKey: '' },
+  });
+  assert.equal(saved2.cartesiaConfig.apiKey, 'sk-cartesia-real-9999');
+  assert.equal(saved2.cartesiaConfig.llmApiKey, 'sk-llm-real-7777');
+  tenantManager.deleteTenant(id);
+});
+
+test('InworldS2SBridge executa handshake Basic, áudio, barge-in <300ms, transferHuman e custo', async () => {
+  let receivedAuth = '';
+  let receivedSessionUpdate = null;
+  let receivedCancel = false;
+  let resolveConn;
+  const connPromise = new Promise((r) => { resolveConn = r; });
+
+  const mockServer = await startMockWsServer((ws, req) => {
+    receivedAuth = req.headers.authorization || '';
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'session.update') {
+        receivedSessionUpdate = msg;
+      } else if (msg.type === 'response.cancel') {
+        receivedCancel = true;
+      }
+    });
+    resolveConn(ws);
+  });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+  let toolCalled = null;
+
+  const tenantObj = {
+    id: 'tenant-inworld-1',
+    stsEngine: 'inworld',
+    instructions: 'Seja objetivo e cordial em PT-BR.',
+    greetingInstructions: 'Olá! Posso ajudar?',
+    bargeinGraceSec: 0,
+    maxDurationSec: 60,
+    inworldConfig: {
+      model: 'openai/gpt-4o-mini',
+      voiceId: 'Clive',
+      ttsModel: 'inworld-tts-2',
+      speed: 1.0,
+      vadType: 'semantic_vad',
+      vadEagerness: 'medium',
+      interruptResponse: true,
+      apiKey: 'dGVzdC1pbg==',
+    },
+  };
+
+  const bridge = new InworldS2SBridge(tenantObj, {}, {
+    wsUrl: mockServer.url,
+    skipRecorder: true,
+    skipSonar: true,
+    costTracker,
+    toolExecutor: async (name, args) => {
+      toolCalled = { name, args };
+      return { ok: true };
+    },
+  });
+
+  // FR-015: alterar objeto original não deve mutar snapshot em andamento
+  tenantObj.inworldConfig.voiceId = 'MutatedVoice';
+  assert.equal(bridge.tenant.inworldConfig.voiceId, 'Clive');
+
+  try {
+    await bridge.start({ callId: 'call-inw-1', mediaBridge: media });
+    const serverSocket = await connPromise;
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(receivedAuth, 'Basic dGVzdC1pbg==');
+    assert.equal(receivedSessionUpdate.session.audio.output.model, 'inworld-tts-2');
+
+    // Simula delta de áudio da Inworld -> chega no mediaBridge PCM 8kHz
+    serverSocket.send(JSON.stringify({ type: 'response.output_audio.delta', delta: Buffer.alloc(960).toString('base64'), sample_rate: 24000 }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(media.chunks.length > 0);
+    assert.equal(bridge.isAgentTalking, true);
+
+    // Simula barge-in semântico da Inworld
+    const bargeStart = Date.now();
+    serverSocket.send(JSON.stringify({ type: 'input_audio_buffer.speech_started' }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(media.killCount >= 1);
+    assert.equal(receivedCancel, true);
+    assert.ok(bridge.lastBargeInStopMs < 300 && Date.now() - bargeStart < 300);
+
+    // Simula function call transferHuman
+    serverSocket.send(JSON.stringify({ type: 'response.function_call_arguments.done', name: 'transferHuman', call_id: 'fc-1', arguments: '{"reason":"atendente"}' }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(toolCalled?.name, 'transferHuman');
+
+    await bridge.stop();
+    const costSummary = costTracker.getCostByCallId('call-inw-1');
+    assert.ok(costSummary.turnsCount >= 1);
+    assert.equal(costTracker.getStatements({ provider: 'inworld' })[0].provider, 'inworld');
+  } finally {
+    await bridge.stop().catch(() => {});
+    await mockServer.close();
+  }
+});
+
+test('CartesiaS2SBridge modo agent conecta Line stream, responde clear e transfer_call', async () => {
+  let startEvent = null;
+  let versionHeader = '';
+  let resolveAgent;
+  const agentConnPromise = new Promise((r) => { resolveAgent = r; });
+
+  const mockAgent = await startMockWsServer((ws, req) => {
+    versionHeader = req.headers['cartesia-version'] || '';
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.event === 'start') {
+        startEvent = msg;
+        ws.send(JSON.stringify({ event: 'ack', stream_id: msg.stream_id }));
+      }
+    });
+    resolveAgent(ws);
+  });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+  let transferred = false;
+
+  const bridge = new CartesiaS2SBridge(
+    {
+      id: 'tenant-car-agent',
+      stsEngine: 'cartesia',
+      bargeinGraceSec: 0,
+      cartesiaConfig: {
+        mode: 'agent',
+        agentId: 'agent_line_abc',
+        apiKey: 'car-key-123',
+        apiVersion: '2026-08-14',
+      },
+    },
+    {},
+    {
+      agentWsUrl: mockAgent.url,
+      skipRecorder: true,
+      skipSonar: true,
+      costTracker,
+      toolExecutor: async (name) => {
+        if (name === 'transferHuman') transferred = true;
+        return { ok: true };
+      },
+    },
+  );
+
+  try {
+    await bridge.start({ callId: 'call-car-a1', mediaBridge: media });
+    const serverSocket = await agentConnPromise;
+    assert.equal(versionHeader, '2026-08-14');
+    assert.equal(startEvent?.event, 'start');
+
+    const mulawOut = linear16ToMulaw(Buffer.alloc(320));
+    serverSocket.send(JSON.stringify({ event: 'media_output', media: { format: 'pcm_mulaw', payload: mulawOut.toString('base64') } }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(media.chunks.length > 0);
+
+    serverSocket.send(JSON.stringify({ event: 'clear' }));
+    serverSocket.send(JSON.stringify({ event: 'transfer_call', target: '1001', reason: 'solicitado' }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(media.killCount >= 1);
+    assert.equal(transferred, true);
+
+    await bridge.stop();
+    assert.equal(costTracker.getStatements({ provider: 'cartesia' })[0].provider, 'cartesia');
+  } finally {
+    await bridge.stop().catch(() => {});
+    await mockAgent.close();
+  }
+});
+
+test('CartesiaS2SBridge modo direct orquestra Ink turn.end -> LLM SSE -> Sonic context_id + barge-in', async () => {
+  let resolveStt;
+  let resolveTts;
+  const sttConnPromise = new Promise((r) => { resolveStt = r; });
+  const ttsConnPromise = new Promise((r) => { resolveTts = r; });
+  const sonicPayloads = [];
+
+  const mockStt = await startMockWsServer((ws) => { resolveStt(ws); });
+  const mockTts = await startMockWsServer((ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      sonicPayloads.push(msg);
+      if (!msg.cancel && msg.transcript?.trim()) {
+        const mulaw = linear16ToMulaw(Buffer.alloc(320));
+        ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+      }
+    });
+    resolveTts(ws);
+  });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+
+  const mockLlmAdapter = {
+    async streamChat(_messages, opts) {
+      opts.onTextDelta('Perfeito! Vamos agendar agora mesmo.');
+      return {
+        text: 'Perfeito! Vamos agendar agora mesmo.',
+        toolCalls: [],
+        usage: { promptTokens: 40, completionTokens: 12 },
+      };
+    },
+  };
+
+  const bridge = new CartesiaS2SBridge(
+    {
+      id: 'tenant-car-direct',
+      stsEngine: 'cartesia',
+      skipInitialGreeting: true,
+      bargeinGraceSec: 0,
+      cartesiaConfig: {
+        mode: 'direct',
+        voiceId: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4',
+        ttsModel: 'sonic-3.6',
+        sttModel: 'ink-2',
+        language: 'pt',
+        apiKey: 'car-key-direct',
+      },
+    },
+    {},
+    {
+      sttWsUrl: mockStt.url,
+      ttsWsUrl: mockTts.url,
+      llmAdapter: mockLlmAdapter,
+      skipRecorder: true,
+      skipSonar: true,
+      costTracker,
+    },
+  );
+
+  try {
+    await bridge.start({ callId: 'call-car-d1', mediaBridge: media });
+    const [sttWs, ttsWs] = await Promise.all([sttConnPromise, ttsConnPromise]);
+    sttWs.send(JSON.stringify({ type: 'turn.end', transcript: 'Quero agendar uma demonstração.' }));
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.ok(sonicPayloads.length >= 1);
+    assert.ok(media.chunks.length >= 1);
+
+    const chunksBefore = media.chunks.length;
+    const activeCtx = bridge.activeContextId;
+    bridge.interruptAgent('customer_speech');
+    assert.ok(media.killCount >= 1);
+    assert.ok(bridge.lastBargeInStopMs < 300);
+
+    if (activeCtx) {
+      ttsWs.send(JSON.stringify({ type: 'chunk', context_id: activeCtx, data: Buffer.alloc(160).toString('base64') }));
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(media.chunks.length, chunksBefore);
+    }
+
+    await bridge.stop();
+  } finally {
+    await bridge.stop().catch(() => {});
+    await Promise.all([mockStt.close(), mockTts.close()]);
+  }
+});
+
+test('Tratamento de credencial ausente, agentId inválido, coexistência multi-motor e término limpo', async () => {
+  const savedInwEnv = process.env.INWORLD_API_KEY;
+  const savedCarEnv = process.env.CARTESIA_API_KEY;
+  delete process.env.INWORLD_API_KEY;
+  delete process.env.CARTESIA_API_KEY;
+
+  try {
+    const reasons = [];
+    const media1 = createFakeMediaBridge();
+    const inwNoKey = new InworldS2SBridge(
+      { id: 'no-key-inw', stsEngine: 'inworld', skipInitialGreeting: true, bargeinGraceSec: 0 },
+      {},
+      { skipRecorder: true, skipSonar: true },
+    );
+    inwNoKey.on('ended', (ev) => reasons.push(ev.reason));
+    const res1 = await inwNoKey.start({ callId: 'call-fail-inw', mediaBridge: media1 });
+    assert.equal(res1.ok, false);
+    assert.equal(res1.error, 'inworld_auth_failed');
+    assert.ok(reasons.includes('inworld_auth_failed'));
+
+    const media2 = createFakeMediaBridge();
+    const carNoAgent = new CartesiaS2SBridge(
+      {
+        id: 'no-agent-car',
+        stsEngine: 'cartesia',
+        skipInitialGreeting: true,
+        bargeinGraceSec: 0,
+        cartesiaConfig: { mode: 'agent', agentId: '', apiKey: 'valid-key' },
+      },
+      {},
+      { skipRecorder: true, skipSonar: true },
+    );
+    carNoAgent.on('ended', (ev) => reasons.push(ev.reason));
+    const res2 = await carNoAgent.start({ callId: 'call-fail-car', mediaBridge: media2 });
+    assert.equal(res2.ok, false);
+    assert.equal(res2.error, 'cartesia_agent_not_found');
+    assert.ok(reasons.includes('cartesia_agent_not_found'));
+
+    // Coexistência simultânea de instâncias pipeline + inworld + cartesia isoladas por workspace
+    const pipe = new ModularPipelineBridge(
+      { id: 'ws-a', stsEngine: 'pipeline', skipInitialGreeting: true },
+      {},
+      {},
+    );
+    const inwA = new InworldS2SBridge(
+      { id: 'ws-b', stsEngine: 'inworld', inworldConfig: { apiKey: 'key-ws-b', voiceId: 'Sarah' } },
+      {},
+      {},
+    );
+    const carB = new CartesiaS2SBridge(
+      { id: 'ws-c', stsEngine: 'cartesia', cartesiaConfig: { mode: 'direct', apiKey: 'key-ws-c', voiceId: 'v-ws-c' } },
+      {},
+      {},
+    );
+    assert.equal(pipe.tenant.stsEngine, 'pipeline');
+    assert.equal(inwA.getCredentials().apiKey, 'key-ws-b');
+    assert.equal(inwA.getCredentials().voiceId, 'Sarah');
+    assert.equal(carB.getCredentials().apiKey, 'key-ws-c');
+    assert.equal(carB.getCredentials().voiceId, 'v-ws-c');
+    inwA.terminateCall('normal_hangup');
+    carB.terminateCall('normal_hangup');
+    pipe.terminateCall('normal_hangup');
+  } finally {
+    if (savedInwEnv !== undefined) process.env.INWORLD_API_KEY = savedInwEnv;
+    if (savedCarEnv !== undefined) process.env.CARTESIA_API_KEY = savedCarEnv;
+  }
+});

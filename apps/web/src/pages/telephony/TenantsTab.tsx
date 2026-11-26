@@ -1,11 +1,20 @@
 import { useState } from 'react';
-import { DEFAULT_MODULAR_PIPELINE_PRESET, OPENAI_ENGINE_MODELS, defaultOpenAiModel, type VoicePipelineConfig } from '@voll/shared';
+import {
+  DEFAULT_CARTESIA_CONFIG,
+  DEFAULT_INWORLD_CONFIG,
+  DEFAULT_MODULAR_PIPELINE_PRESET,
+  OPENAI_ENGINE_MODELS,
+  defaultOpenAiModel,
+  type VoicePipelineConfig,
+} from '@voll/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronUp, Edit, PhoneOutgoing, Plus, RotateCcw, Trash2, Volume2 } from 'lucide-react';
 import { API_BASE, del, errorMessage, get, post, put } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useExperienceMode } from '../../lib/experience-mode';
 import { ModularPipelineConfigPanel } from '../../components/ModularPipelineConfigPanel';
+import { InworldConfigPanel } from '../../components/InworldConfigPanel';
+import { CartesiaConfigPanel } from '../../components/CartesiaConfigPanel';
 import {
   Alert,
   Badge,
@@ -175,12 +184,16 @@ type TenantForm = {
   crosstalkRatio: number;
   crosstalkThreshold: string;
   pipelineConfig: VoicePipelineConfig;
+  inworldConfig: NonNullable<TenantConfig['inworldConfig']>;
+  cartesiaConfig: NonNullable<TenantConfig['cartesiaConfig']>;
 };
 
 function normalizeEngine(raw?: string | null): StsEngine {
   if (raw === 'elevenlabs') return 'elevenlabs';
   if (raw === 'openai_live') return 'openai_live';
   if (raw === 'pipeline') return 'pipeline';
+  if (raw === 'inworld') return 'inworld';
+  if (raw === 'cartesia') return 'cartesia';
   return 'openai';
 }
 
@@ -208,6 +221,38 @@ function toForm(t?: TenantConfig | null): TenantForm {
           llm: { ...DEFAULT_MODULAR_PIPELINE_PRESET.llm },
           tts: { ...DEFAULT_MODULAR_PIPELINE_PRESET.tts },
         },
+    inworldConfig: {
+      model: t?.inworldConfig?.model ?? DEFAULT_INWORLD_CONFIG.model,
+      voiceId: t?.inworldConfig?.voiceId ?? DEFAULT_INWORLD_CONFIG.voiceId,
+      ttsModel: t?.inworldConfig?.ttsModel ?? DEFAULT_INWORLD_CONFIG.ttsModel,
+      speed: t?.inworldConfig?.speed ?? DEFAULT_INWORLD_CONFIG.speed,
+      vadType: t?.inworldConfig?.vadType ?? DEFAULT_INWORLD_CONFIG.vadType,
+      vadEagerness: t?.inworldConfig?.vadEagerness ?? DEFAULT_INWORLD_CONFIG.vadEagerness,
+      interruptResponse: t?.inworldConfig?.interruptResponse ?? DEFAULT_INWORLD_CONFIG.interruptResponse,
+      apiKey: '',
+      hasApiKey: t?.inworldConfig?.hasApiKey,
+      apiKeyMasked: t?.inworldConfig?.apiKeyMasked ?? null,
+    },
+    cartesiaConfig: {
+      mode: t?.cartesiaConfig?.mode ?? DEFAULT_CARTESIA_CONFIG.mode,
+      agentId: t?.cartesiaConfig?.agentId ?? DEFAULT_CARTESIA_CONFIG.agentId,
+      voiceId: t?.cartesiaConfig?.voiceId ?? DEFAULT_CARTESIA_CONFIG.voiceId,
+      ttsModel: t?.cartesiaConfig?.ttsModel ?? DEFAULT_CARTESIA_CONFIG.ttsModel,
+      speed: t?.cartesiaConfig?.speed ?? DEFAULT_CARTESIA_CONFIG.speed,
+      emotion: t?.cartesiaConfig?.emotion ?? DEFAULT_CARTESIA_CONFIG.emotion,
+      sttModel: t?.cartesiaConfig?.sttModel ?? DEFAULT_CARTESIA_CONFIG.sttModel,
+      language: t?.cartesiaConfig?.language ?? DEFAULT_CARTESIA_CONFIG.language,
+      llmProvider: t?.cartesiaConfig?.llmProvider ?? DEFAULT_CARTESIA_CONFIG.llmProvider,
+      llmModel: t?.cartesiaConfig?.llmModel ?? DEFAULT_CARTESIA_CONFIG.llmModel,
+      llmBaseUrl: t?.cartesiaConfig?.llmBaseUrl ?? '',
+      llmApiKey: '',
+      hasLlmApiKey: t?.cartesiaConfig?.hasLlmApiKey,
+      llmApiKeyMasked: t?.cartesiaConfig?.llmApiKeyMasked ?? null,
+      apiVersion: t?.cartesiaConfig?.apiVersion ?? DEFAULT_CARTESIA_CONFIG.apiVersion,
+      apiKey: '',
+      hasApiKey: t?.cartesiaConfig?.hasApiKey,
+      apiKeyMasked: t?.cartesiaConfig?.apiKeyMasked ?? null,
+    },
     openaiPromptId: t?.openaiPromptId ?? '',
     openaiVadType: t?.openaiVadType ?? (stsEngine === 'openai_live' ? 'semantic_vad' : 'server_vad'),
     openaiVadEagerness: t?.openaiVadEagerness ?? 'medium',
@@ -281,7 +326,50 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
           .filter(Boolean),
         stsEngine: form.stsEngine,
         ...(form.stsEngine === 'pipeline' ? { pipelineConfig: form.pipelineConfig } : {}),
-        voice: form.stsEngine === 'pipeline' ? form.pipelineConfig.tts.voiceId : form.voice,
+        ...(form.stsEngine === 'inworld'
+          ? {
+              inworldConfig: {
+                model: form.inworldConfig.model,
+                voiceId: form.inworldConfig.voiceId,
+                ttsModel: form.inworldConfig.ttsModel,
+                speed: Number(form.inworldConfig.speed) || 1.0,
+                vadType: form.inworldConfig.vadType,
+                vadEagerness: form.inworldConfig.vadEagerness,
+                interruptResponse: form.inworldConfig.interruptResponse,
+                ...(form.inworldConfig.apiKey?.trim() ? { apiKey: form.inworldConfig.apiKey.trim() } : {}),
+              },
+            }
+          : {}),
+        ...(form.stsEngine === 'cartesia'
+          ? {
+              cartesiaConfig: {
+                mode: form.cartesiaConfig.mode,
+                agentId: form.cartesiaConfig.mode === 'agent' ? (form.cartesiaConfig.agentId?.trim() || null) : null,
+                voiceId: form.cartesiaConfig.voiceId,
+                ttsModel: form.cartesiaConfig.ttsModel,
+                speed: Number(form.cartesiaConfig.speed) || 1.0,
+                emotion: form.cartesiaConfig.emotion || 'neutral',
+                sttModel: form.cartesiaConfig.sttModel,
+                language: form.cartesiaConfig.language,
+                llmProvider: form.cartesiaConfig.llmProvider,
+                llmModel: form.cartesiaConfig.llmModel,
+                ...(form.cartesiaConfig.llmBaseUrl?.trim() ? { llmBaseUrl: form.cartesiaConfig.llmBaseUrl.trim() } : {}),
+                ...(form.cartesiaConfig.llmApiKey?.trim() ? { llmApiKey: form.cartesiaConfig.llmApiKey.trim() } : {}),
+                apiVersion: form.cartesiaConfig.apiVersion || '2026-08-14',
+                ...(form.cartesiaConfig.apiKey?.trim() ? { apiKey: form.cartesiaConfig.apiKey.trim() } : {}),
+              },
+            }
+          : {}),
+        voice:
+          form.stsEngine === 'pipeline'
+            ? form.pipelineConfig.tts.voiceId
+            : form.stsEngine === 'inworld'
+              ? form.inworldConfig.voiceId
+              : form.stsEngine === 'cartesia'
+                ? (form.cartesiaConfig.mode === 'agent'
+                    ? (form.cartesiaConfig.agentId || 'cartesia-agent')
+                    : form.cartesiaConfig.voiceId)
+                : form.voice,
         openaiModel: form.openaiModel,
         openaiPromptId: form.openaiPromptId.trim() || null,
         openaiVadType: form.openaiVadType,
@@ -398,6 +486,9 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                   const eng = normalizeEngine(t.stsEngine);
                   const isEleven = eng === 'elevenlabs';
                   const isLive = eng === 'openai_live';
+                  const isPipeline = eng === 'pipeline';
+                  const isInworld = eng === 'inworld';
+                  const isCartesia = eng === 'cartesia';
                   const usage = usagesMap[t.id];
                   const usageTooltip = usage && usage.totalReferences > 0
                     ? [
@@ -416,13 +507,31 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                         {isAtLeast('advanced') && <div className="font-mono text-[11px] text-slate-500">{t.id}</div>}
                       </td>
                       <td className="text-xs">
-                        <Badge tone={isEleven ? 'blue' : isLive ? 'green' : 'brand'}>
-                          {isEleven ? 'ElevenLabs STS' : isLive ? 'OpenAI Live' : 'OpenAI Realtime'}
+                        <Badge tone={isEleven || isInworld ? 'blue' : isLive || isPipeline ? 'green' : 'brand'}>
+                          {isEleven
+                            ? 'ElevenLabs STS'
+                            : isLive
+                              ? 'OpenAI Live'
+                              : isPipeline
+                                ? 'Pipeline Modular'
+                                : isInworld
+                                  ? 'Inworld STS'
+                                  : isCartesia
+                                    ? 'Cartesia'
+                                    : 'OpenAI Realtime'}
                         </Badge>
                         <div className="mt-1 text-[11px] text-slate-600">
                           {isEleven
                             ? `${t.elevenlabsVoiceId || 'Rachel'} · ${t.elevenlabsModel || 'turbo_v2_5'}`
-                            : `${t.voice || 'marin'} · ${t.openaiModel || 'gpt-realtime-mini'}`}
+                            : isPipeline
+                              ? `${t.pipelineConfig?.tts?.voiceId || t.voice || 'pf_dora'} · ${t.pipelineConfig?.llm?.model || 'gpt-4o-mini'}`
+                              : isInworld
+                                ? `${t.inworldConfig?.voiceId || 'Clive'} · ${t.inworldConfig?.ttsModel || 'inworld-tts-2'}`
+                                : isCartesia
+                                  ? (t.cartesiaConfig?.mode === 'agent'
+                                      ? `Line ID: ${t.cartesiaConfig.agentId || '--'}`
+                                      : `${t.cartesiaConfig?.ttsModel || 'sonic-3.6'} · ${t.cartesiaConfig?.sttModel || 'ink-2'}`)
+                                  : `${t.voice || 'marin'} · ${t.openaiModel || 'gpt-realtime-mini'}`}
                         </div>
                       </td>
                       <td className="text-xs">
@@ -617,6 +726,8 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                     <option value="openai_live">OpenAI Live API</option>
                     <option value="elevenlabs">ElevenLabs Conversational AI (STS)</option>
                     <option value="pipeline">Pipeline Modular (Open Source / Personalizado)</option>
+                    <option value="inworld">Inworld STS (Realtime)</option>
+                    <option value="cartesia">Cartesia (Line / Sonic + Ink)</option>
                   </Select>
                 )}
               </Field>
@@ -632,7 +743,33 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
               </Field>
             </div>
 
-            {editing.form.stsEngine === 'pipeline' ? (
+            {editing.form.stsEngine === 'inworld' ? (
+              <InworldConfigPanel
+                value={editing.form.inworldConfig}
+                tenantId={editing.isNew ? undefined : editing.form.id}
+                onChange={(nextIc) =>
+                  setEditing({
+                    ...editing,
+                    form: { ...editing.form, inworldConfig: nextIc, voice: nextIc.voiceId },
+                  })
+                }
+              />
+            ) : editing.form.stsEngine === 'cartesia' ? (
+              <CartesiaConfigPanel
+                value={editing.form.cartesiaConfig}
+                tenantId={editing.isNew ? undefined : editing.form.id}
+                onChange={(nextCc) =>
+                  setEditing({
+                    ...editing,
+                    form: {
+                      ...editing.form,
+                      cartesiaConfig: nextCc,
+                      voice: nextCc.mode === 'agent' ? (nextCc.agentId || 'cartesia-agent') : nextCc.voiceId,
+                    },
+                  })
+                }
+              />
+            ) : editing.form.stsEngine === 'pipeline' ? (
               <ModularPipelineConfigPanel
                 value={editing.form.pipelineConfig}
                 tenantId={editing.isNew ? undefined : editing.form.id}
@@ -868,7 +1005,8 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
               </button>
               {showDsp && (
                 <div className="space-y-4 border-t border-slate-200 p-4">
-                  {/* Parâmetros específicos da API selecionada */}
+                  {/* Parâmetros específicos da API OpenAI/ElevenLabs */}
+                  {(editing.form.stsEngine === 'openai' || editing.form.stsEngine === 'openai_live' || editing.form.stsEngine === 'elevenlabs') && (
                   <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -1329,6 +1467,7 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                       </div>
                     )}
                   </div>
+                  )}
 
                   <div>
                     <Field label="DIDs associados (vírgula)">

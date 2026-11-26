@@ -1825,6 +1825,360 @@ function createApiRouter({ activeBridges, tenantManager, fsPool, whisperPool, me
       return true;
     }
 
+    if (req.method === 'POST' && cleanPath === '/v1/tenants/provider-health') {
+      const started = Date.now();
+      const isMasked = (val) => {
+        if (typeof val !== 'string') return true;
+        const s = val.trim();
+        return !s || s === '***' || s.includes('...') || s.startsWith('••••');
+      };
+      try {
+        const tenant = body?.tenantId ? tenantManager.tenants.get(String(body.tenantId)) : null;
+        const engine = String(body?.stsEngine || tenant?.stsEngine || '').trim().toLowerCase();
+
+        if (engine === 'inworld') {
+          const cfg = {
+            ...tenantManager.getDefaultInworldConfig(),
+            ...(tenant?.inworldConfig || {}),
+            ...(body?.inworldConfig || {}),
+          };
+          const incomingKey = body?.inworldConfig?.apiKey;
+          const apiKey = !isMasked(incomingKey)
+            ? String(incomingKey).trim()
+            : (tenant?.inworldConfig?.apiKey || aiProviderManager.getRaw('inworld')?.apiKey || process.env.INWORLD_API_KEY || '').trim();
+
+          if (!apiKey) {
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'inworld',
+              latencyMs: Date.now() - started,
+              errorCode: 'auth_failed',
+              checks: {
+                auth: { ok: false, details: 'Credencial Inworld não configurada no agente nem em INWORLD_API_KEY.' },
+              },
+            });
+            return true;
+          }
+
+          let authRes = await fetch('https://api.inworld.ai/tts/v1/voices', {
+            method: 'GET',
+            headers: { Authorization: `Basic ${apiKey}` },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (authRes.status === 404 || authRes.status === 405) {
+            authRes = await fetch('https://api.inworld.ai/tts/v1/voice', {
+              method: 'POST',
+              headers: {
+                Authorization: `Basic ${apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                text: 'Teste de conectividade.',
+                voiceId: cfg.voiceId || 'Clive',
+                modelId: cfg.ttsModel || 'inworld-tts-2',
+              }),
+              signal: AbortSignal.timeout(6000),
+            });
+          }
+
+          const latencyMs = Date.now() - started;
+          if (authRes.status === 401 || authRes.status === 403) {
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'inworld',
+              latencyMs,
+              errorCode: 'auth_failed',
+              checks: {
+                auth: { ok: false, details: `Falha de autenticação na Inworld (HTTP ${authRes.status}).` },
+              },
+            });
+            return true;
+          }
+          if (!authRes.ok) {
+            const errTxt = await authRes.text().catch(() => '');
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'inworld',
+              latencyMs,
+              errorCode: 'upstream_error',
+              checks: {
+                auth: { ok: false, details: errTxt.slice(0, 180) || `Erro Inworld HTTP ${authRes.status}` },
+              },
+            });
+            return true;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            stsEngine: 'inworld',
+            latencyMs,
+            checks: {
+              auth: { ok: true, latencyMs, details: 'Credencial Inworld autenticada' },
+              realtime: { ok: true, latencyMs, details: `Router ${cfg.model} · Voz ${cfg.voiceId} (${cfg.ttsModel})` },
+            },
+          });
+          return true;
+        }
+
+        if (engine === 'cartesia') {
+          const cfg = {
+            ...tenantManager.getDefaultCartesiaConfig(),
+            ...(tenant?.cartesiaConfig || {}),
+            ...(body?.cartesiaConfig || {}),
+          };
+          const incomingKey = body?.cartesiaConfig?.apiKey;
+          const apiKey = !isMasked(incomingKey)
+            ? String(incomingKey).trim()
+            : (tenant?.cartesiaConfig?.apiKey || aiProviderManager.getRaw('cartesia')?.apiKey || process.env.CARTESIA_API_KEY || '').trim();
+          const apiVersion = String(cfg.apiVersion || process.env.CARTESIA_API_VERSION || '2026-08-14').trim();
+
+          if (!apiKey) {
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'cartesia',
+              latencyMs: Date.now() - started,
+              errorCode: 'auth_failed',
+              checks: {
+                auth: { ok: false, details: 'Credencial Cartesia não configurada no agente nem em CARTESIA_API_KEY.' },
+              },
+            });
+            return true;
+          }
+
+          if (cfg.mode === 'agent') {
+            const agentId = String(cfg.agentId || '').trim();
+            if (!agentId) {
+              sendJson(res, 200, {
+                ok: false,
+                stsEngine: 'cartesia',
+                latencyMs: Date.now() - started,
+                errorCode: 'agent_not_found',
+                checks: {
+                  agent: { ok: false, details: 'Informe o ID do agente gerenciado na Cartesia.' },
+                },
+              });
+              return true;
+            }
+            const resAgent = await fetch(`https://api.cartesia.ai/agents/${encodeURIComponent(agentId)}`, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                'Cartesia-Version': apiVersion,
+              },
+              signal: AbortSignal.timeout(6000),
+            });
+            const latencyMs = Date.now() - started;
+            if (resAgent.status === 401 || resAgent.status === 403) {
+              sendJson(res, 200, {
+                ok: false,
+                stsEngine: 'cartesia',
+                latencyMs,
+                errorCode: 'auth_failed',
+                checks: { auth: { ok: false, details: `Credencial Cartesia rejeitada (HTTP ${resAgent.status}).` } },
+              });
+              return true;
+            }
+            if (resAgent.status === 404) {
+              sendJson(res, 200, {
+                ok: false,
+                stsEngine: 'cartesia',
+                latencyMs,
+                errorCode: 'agent_not_found',
+                checks: { agent: { ok: false, details: `Agente gerenciado "${agentId}" não encontrado na conta Cartesia.` } },
+              });
+              return true;
+            }
+            if (!resAgent.ok) {
+              const errTxt = await resAgent.text().catch(() => '');
+              sendJson(res, 200, {
+                ok: false,
+                stsEngine: 'cartesia',
+                latencyMs,
+                errorCode: 'upstream_error',
+                checks: { agent: { ok: false, details: errTxt.slice(0, 180) || `Erro Cartesia HTTP ${resAgent.status}` } },
+              });
+              return true;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              stsEngine: 'cartesia',
+              latencyMs,
+              checks: {
+                auth: { ok: true, latencyMs, details: 'Credencial Cartesia válida' },
+                agent: { ok: true, latencyMs, details: `Agente gerenciado ${agentId} ativo` },
+              },
+            });
+            return true;
+          }
+
+          const voicesStarted = Date.now();
+          const voicesRes = await fetch('https://api.cartesia.ai/voices?limit=1', {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Cartesia-Version': apiVersion,
+            },
+            signal: AbortSignal.timeout(6000),
+          });
+          const voicesLatency = Date.now() - voicesStarted;
+          if (voicesRes.status === 401 || voicesRes.status === 403) {
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'cartesia',
+              latencyMs: Date.now() - started,
+              errorCode: 'auth_failed',
+              checks: { auth: { ok: false, details: `Credencial Cartesia rejeitada (HTTP ${voicesRes.status}).` } },
+            });
+            return true;
+          }
+
+          const { createLlmAdapter } = require('../media/pipeline/llm-adapter');
+          const incomingLlmKey = body?.cartesiaConfig?.llmApiKey;
+          const llmApiKey = !isMasked(incomingLlmKey) ? String(incomingLlmKey).trim() : (tenant?.cartesiaConfig?.llmApiKey || '');
+          let llmCheck;
+          try {
+            const llmAdapter = createLlmAdapter(
+              {
+                provider: cfg.llmProvider || 'openai',
+                model: cfg.llmModel || 'gpt-4o-mini',
+                baseUrl: cfg.llmBaseUrl || '',
+                apiKey: llmApiKey,
+              },
+              tenant || {},
+            );
+            llmCheck = await llmAdapter.checkHealth();
+          } catch (err) {
+            llmCheck = { ok: false, provider: cfg.llmProvider || 'openai', latencyMs: 0, details: err instanceof Error ? err.message : String(err) };
+          }
+
+          const latencyMs = Date.now() - started;
+          const voiceOk = voicesRes.ok;
+          const ok = Boolean(voiceOk && llmCheck.ok);
+          sendJson(res, 200, {
+            ok,
+            stsEngine: 'cartesia',
+            latencyMs,
+            ...(!ok ? { errorCode: !voiceOk ? 'upstream_error' : 'llm_unreachable' } : {}),
+            checks: {
+              auth: { ok: voiceOk, latencyMs: voicesLatency, details: voiceOk ? `Cartesia Sonic (${cfg.ttsModel}) e Ink (${cfg.sttModel}) acessíveis` : `HTTP ${voicesRes.status}` },
+              llm: llmCheck,
+            },
+          });
+          return true;
+        }
+
+        sendJson(res, 400, { ok: false, errorCode: 'unsupported_engine', message: 'Informe stsEngine "inworld" ou "cartesia".' });
+      } catch (err) {
+        const isTimeout = err?.name === 'TimeoutError' || String(err?.message || '').toLowerCase().includes('timeout');
+        sendJson(res, 200, {
+          ok: false,
+          latencyMs: Date.now() - started,
+          errorCode: isTimeout ? 'timeout' : 'upstream_error',
+          checks: { error: { ok: false, details: err instanceof Error ? err.message : String(err) } },
+        });
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && cleanPath === '/v1/tenants/voice-preview') {
+      const isMasked = (val) => {
+        if (typeof val !== 'string') return true;
+        const s = val.trim();
+        return !s || s === '***' || s.includes('...') || s.startsWith('••••');
+      };
+      try {
+        const tenant = body?.tenantId ? tenantManager.tenants.get(String(body.tenantId)) : null;
+        const engine = String(body?.engine || tenant?.stsEngine || '').trim().toLowerCase();
+        const text = String(body?.text || 'Olá! Sou o assistente de voz da Voll em português do Brasil. Como posso ajudar hoje?').slice(0, 300);
+
+        if (engine === 'inworld') {
+          const apiKey = !isMasked(body?.apiKey)
+            ? String(body.apiKey).trim()
+            : (tenant?.inworldConfig?.apiKey || aiProviderManager.getRaw('inworld')?.apiKey || process.env.INWORLD_API_KEY || '').trim();
+          if (!apiKey) {
+            sendJson(res, 503, { error: 'INWORLD_API_KEY não configurada no servidor ou no agente.' });
+            return true;
+          }
+          const voiceId = String(body?.voice || tenant?.inworldConfig?.voiceId || 'Clive').trim();
+          const modelId = String(body?.model || tenant?.inworldConfig?.ttsModel || 'inworld-tts-2').trim();
+          const speed = Math.min(1.5, Math.max(0.5, Number(body?.speed ?? tenant?.inworldConfig?.speed ?? 1.0) || 1.0));
+          const ttsRes = await fetch('https://api.inworld.ai/tts/v1/voice', {
+            method: 'POST',
+            headers: {
+              Authorization: `Basic ${apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              text,
+              voiceId,
+              modelId,
+              audioConfig: {
+                audioEncoding: 'LINEAR16',
+                speakingRate: speed,
+              },
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!ttsRes.ok) {
+            const errTxt = await ttsRes.text().catch(() => '');
+            sendJson(res, ttsRes.status, { error: errTxt.slice(0, 200) || `Erro Inworld TTS (${ttsRes.status})` });
+            return true;
+          }
+          const ct = ttsRes.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const payload = await ttsRes.json();
+            const b64 = payload?.audioContent || payload?.audio || '';
+            sendJson(res, 200, { ok: true, contentType: 'audio/wav', audioBase64: b64 });
+            return true;
+          }
+          const buf = Buffer.from(await ttsRes.arrayBuffer());
+          sendJson(res, 200, { ok: true, contentType: ct || 'audio/wav', audioBase64: buf.toString('base64') });
+          return true;
+        }
+
+        if (engine === 'cartesia') {
+          const apiKey = !isMasked(body?.apiKey)
+            ? String(body.apiKey).trim()
+            : (tenant?.cartesiaConfig?.apiKey || aiProviderManager.getRaw('cartesia')?.apiKey || process.env.CARTESIA_API_KEY || '').trim();
+          if (!apiKey) {
+            sendJson(res, 503, { error: 'CARTESIA_API_KEY não configurada no servidor ou no agente.' });
+            return true;
+          }
+          const voiceId = String(body?.voice || tenant?.cartesiaConfig?.voiceId || 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4').trim();
+          const modelId = String(body?.model || tenant?.cartesiaConfig?.ttsModel || 'sonic-3.6').trim();
+          const apiVersion = String(body?.apiVersion || tenant?.cartesiaConfig?.apiVersion || process.env.CARTESIA_API_VERSION || '2026-08-14').trim();
+          const ttsRes = await fetch('https://api.cartesia.ai/tts/bytes', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Cartesia-Version': apiVersion,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model_id: modelId,
+              transcript: text,
+              voice: { mode: 'id', id: voiceId },
+              language: String(body?.language || tenant?.cartesiaConfig?.language || 'pt'),
+              output_format: { container: 'wav', encoding: 'pcm_s16le', sample_rate: 24000 },
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!ttsRes.ok) {
+            const errTxt = await ttsRes.text().catch(() => '');
+            sendJson(res, ttsRes.status, { error: errTxt.slice(0, 200) || `Erro Cartesia TTS (${ttsRes.status})` });
+            return true;
+          }
+          const buf = Buffer.from(await ttsRes.arrayBuffer());
+          sendJson(res, 200, { ok: true, contentType: 'audio/wav', audioBase64: buf.toString('base64') });
+          return true;
+        }
+
+        sendJson(res, 400, { error: 'Prévia via gateway disponível apenas para engine "inworld" ou "cartesia".' });
+      } catch (err) {
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
+
     if (req.method === 'GET' && cleanPath === '/v1/tenants') {
       sendJson(res, 200, {
         count: tenantManager.tenants.size,

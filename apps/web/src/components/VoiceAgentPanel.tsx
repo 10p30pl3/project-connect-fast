@@ -8,7 +8,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { CheckCircle2, CloudUpload, Copy, FlaskConical, Play, Plus, Save, ShieldCheck, Trash2, Users, Workflow, Wrench } from 'lucide-react';
-import { VoiceAgentSchema, type VoiceAgent } from '@voll/shared';
+import { STS_ENGINES, VoiceAgentSchema, type VoiceAgent } from '@voll/shared';
 import { applyFieldErrors, errorMessage, get, post, put } from '../lib/api';
 import { useExperienceMode } from '../lib/experience-mode';
 import { fmtDateTime } from '../lib/format';
@@ -42,7 +42,7 @@ type EvalRunResponse = {
 
 const FormSchema = z.object({
   name: z.string().min(1, 'Informe o nome do agente'),
-  engine: z.enum(['openai', 'elevenlabs']),
+  engine: z.enum(STS_ENGINES),
   openaiModel: z.string().optional(),
   voice: z.string().optional(),
   elevenlabsVoiceId: z.string().optional(),

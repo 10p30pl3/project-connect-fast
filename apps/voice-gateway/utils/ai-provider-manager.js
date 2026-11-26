@@ -63,6 +63,44 @@ const DEFAULT_AI_PROVIDERS = [
     apiKey: '',
     audioCodec: 'pcm24k',
     pricingDescription: 'Voz Duplex em Tempo Real: ~$0.08 / min'
+  },
+  {
+    id: 'inworld',
+    name: 'Inworld STS (Realtime)',
+    icon: '🌐',
+    type: 'realtime_speech',
+    active: false,
+    defaultModel: 'inworld-tts-2',
+    models: [
+      'inworld-tts-2',
+      'inworld-tts-2-flash',
+      'inworld-tts-1.5-max',
+      'inworld-tts-1.5-mini'
+    ],
+    defaultVoice: 'Clive',
+    voices: ['Clive', 'Sarah', 'Hades', 'Ashley', 'Dennis'],
+    apiKey: '',
+    audioCodec: 'pcm24k',
+    pricingDescription: 'Inworld Realtime Router + TTS-2 (<100ms TTFB)'
+  },
+  {
+    id: 'cartesia',
+    name: 'Cartesia (Line / Sonic + Ink)',
+    icon: '🎧',
+    type: 'sts_conversational',
+    active: false,
+    defaultModel: 'sonic-3.6',
+    models: [
+      'sonic-3.6',
+      'sonic-3',
+      'sonic-2',
+      'sonic-turbo'
+    ],
+    defaultVoice: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4',
+    voices: ['db6b0ed5-d5d3-463d-ae85-518a07d3c2b4'],
+    apiKey: '',
+    audioCodec: 'g711_ulaw',
+    pricingDescription: 'Cartesia Line / Sonic-3.6 + Ink-2 (<90ms TTFA)'
   }
 ];
 
@@ -77,23 +115,33 @@ class AiProviderManager {
     const fileExists = fs.existsSync(this.filePath);
     let list = readJsonList(this.filePath);
     if (!fileExists) {
-      list = DEFAULT_AI_PROVIDERS;
+      list = DEFAULT_AI_PROVIDERS.map((d) => ({ ...d, models: [...d.models], voices: [...d.voices] }));
       // Preenche com variáveis de ambiente se disponíveis
-      if (process.env.OPENAI_API_KEY) {
-        list[0].apiKey = process.env.OPENAI_API_KEY;
-        list[0].active = true;
+      const byId = new Map(list.map((item) => [item.id, item]));
+      if (process.env.OPENAI_API_KEY && byId.has('openai')) {
+        byId.get('openai').apiKey = process.env.OPENAI_API_KEY;
+        byId.get('openai').active = true;
       }
-      if (process.env.OPENAI_REALTIME_MODEL) {
-        list[0].defaultModel = process.env.OPENAI_REALTIME_MODEL;
+      if (process.env.OPENAI_REALTIME_MODEL && byId.has('openai')) {
+        byId.get('openai').defaultModel = process.env.OPENAI_REALTIME_MODEL;
       }
-      if (process.env.ELEVENLABS_API_KEY) {
-        list[1].apiKey = process.env.ELEVENLABS_API_KEY;
-        list[1].active = true;
+      if (process.env.ELEVENLABS_API_KEY && byId.has('elevenlabs')) {
+        byId.get('elevenlabs').apiKey = process.env.ELEVENLABS_API_KEY;
+        byId.get('elevenlabs').active = true;
+      }
+      if (process.env.INWORLD_API_KEY && byId.has('inworld')) {
+        byId.get('inworld').apiKey = process.env.INWORLD_API_KEY;
+        byId.get('inworld').active = true;
+      }
+      if (process.env.CARTESIA_API_KEY && byId.has('cartesia')) {
+        byId.get('cartesia').apiKey = process.env.CARTESIA_API_KEY;
+        byId.get('cartesia').active = true;
       }
       writeJsonList(this.filePath, list);
     }
 
     this.providers.clear();
+    let changed = false;
     for (const p of list) {
       if (p && p.id) {
         // Assegura campos essenciais
@@ -103,11 +151,38 @@ class AiProviderManager {
         if (p.id === 'elevenlabs' && !p.apiKey && process.env.ELEVENLABS_API_KEY) {
           p.apiKey = process.env.ELEVENLABS_API_KEY;
         }
+        if (p.id === 'inworld' && !p.apiKey && process.env.INWORLD_API_KEY) {
+          p.apiKey = process.env.INWORLD_API_KEY;
+        }
+        if (p.id === 'cartesia' && !p.apiKey && process.env.CARTESIA_API_KEY) {
+          p.apiKey = process.env.CARTESIA_API_KEY;
+        }
         if (!p.audioCodec) {
           p.audioCodec = process.env.AUDIO_CODEC_MODE || 'pcm24k';
         }
         this.providers.set(p.id, p);
       }
+    }
+    // Merge idempotente de novos provedores padrão quando ai-providers.json já existir
+    for (const def of DEFAULT_AI_PROVIDERS) {
+      if (!this.providers.has(def.id)) {
+        const cloned = { ...def, models: [...def.models], voices: [...def.voices] };
+        if (def.id === 'inworld' && process.env.INWORLD_API_KEY) {
+          cloned.apiKey = process.env.INWORLD_API_KEY;
+          cloned.active = true;
+        }
+        if (def.id === 'cartesia' && process.env.CARTESIA_API_KEY) {
+          cloned.apiKey = process.env.CARTESIA_API_KEY;
+          cloned.active = true;
+        }
+        this.providers.set(def.id, cloned);
+        changed = true;
+      }
+    }
+    if (fileExists && changed) {
+      try {
+        this.persist();
+      } catch {}
     }
   }
 

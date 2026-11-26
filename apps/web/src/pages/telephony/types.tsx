@@ -81,7 +81,41 @@ export type RecordingItem = {
   transcriptFile?: string | null;
 };
 
-export type StsEngine = 'openai' | 'openai_live' | 'elevenlabs' | 'pipeline';
+export type StsEngine = 'openai' | 'openai_live' | 'elevenlabs' | 'pipeline' | 'inworld' | 'cartesia';
+
+export type InworldConfigUi = {
+  model: string;
+  voiceId: string;
+  ttsModel: 'inworld-tts-2' | 'inworld-tts-2-flash' | 'inworld-tts-1.5-max' | 'inworld-tts-1.5-mini';
+  speed: number;
+  vadType: 'semantic_vad' | 'server_vad';
+  vadEagerness: 'low' | 'medium' | 'high' | 'auto';
+  interruptResponse: boolean;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  apiKeyMasked?: string | null;
+};
+
+export type CartesiaConfigUi = {
+  mode: 'direct' | 'agent';
+  agentId: string | null;
+  voiceId: string;
+  ttsModel: 'sonic-3.6' | 'sonic-3' | 'sonic-2' | 'sonic-turbo';
+  speed: number;
+  emotion: string | null;
+  sttModel: 'ink-2' | 'ink-whisper';
+  language: 'pt' | 'en' | 'es' | 'auto';
+  llmProvider: 'openai' | 'ollama' | 'vllm' | 'gemini' | 'groq' | 'openai_compatible';
+  llmModel: string;
+  llmBaseUrl?: string;
+  llmApiKey?: string;
+  hasLlmApiKey?: boolean;
+  llmApiKeyMasked?: string | null;
+  apiVersion: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  apiKeyMasked?: string | null;
+};
 
 export type TenantConfig = {
   id: string;
@@ -92,6 +126,8 @@ export type TenantConfig = {
   greetingInstructions?: string | null;
   stsEngine?: StsEngine | string;
   pipelineConfig?: VoicePipelineConfig | null;
+  inworldConfig?: InworldConfigUi | null;
+  cartesiaConfig?: CartesiaConfigUi | null;
   openaiPromptId?: string | null;
   voice?: string;
   openaiModel?: string;

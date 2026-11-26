@@ -407,7 +407,17 @@ export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }
                     <option value="">Sem agente padrão (usa rotas ou padrão do workspace)</option>
                     {tenants.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name} {t.stsEngine === 'pipeline' ? '· Pipeline Modular' : ''} {t.voice ? `(${t.voice})` : ''}
+                        {t.name}{' '}
+                        {t.stsEngine === 'pipeline'
+                          ? '· Pipeline Modular'
+                          : t.stsEngine === 'inworld'
+                            ? '· Inworld STS'
+                            : t.stsEngine === 'cartesia'
+                              ? '· Cartesia'
+                              : t.stsEngine === 'elevenlabs'
+                                ? '· ElevenLabs STS'
+                                : ''}{' '}
+                        {t.voice ? `(${t.voice})` : ''}
                       </option>
                     ))}
                   </Select>

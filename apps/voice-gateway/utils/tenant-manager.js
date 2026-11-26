@@ -4,6 +4,38 @@ const { normalizeStsEngine } = require('./openai-session-params');
 
 const DEFAULT_MODULAR_AGENT_ID = 'pipeline-whisper-kokoro-4omini';
 
+function getDefaultInworldConfig() {
+  return {
+    model: 'openai/gpt-4o-mini',
+    voiceId: 'Clive',
+    ttsModel: 'inworld-tts-2',
+    speed: 1.0,
+    vadType: 'semantic_vad',
+    vadEagerness: 'medium',
+    interruptResponse: true,
+    apiKey: ''
+  };
+}
+
+function getDefaultCartesiaConfig() {
+  return {
+    mode: 'direct',
+    agentId: null,
+    voiceId: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4',
+    ttsModel: 'sonic-3.6',
+    speed: 1.0,
+    emotion: 'neutral',
+    sttModel: 'ink-2',
+    language: 'pt',
+    llmProvider: 'openai',
+    llmModel: 'gpt-4o-mini',
+    llmBaseUrl: '',
+    llmApiKey: '',
+    apiVersion: process.env.CARTESIA_API_VERSION || '2026-08-14',
+    apiKey: ''
+  };
+}
+
 function getDefaultPipelineConfig() {
   return {
     stt: {
@@ -119,6 +151,93 @@ function sanitizePipelineConfigForDto(pc) {
     bargeInEnabled: merged.bargeInEnabled,
     sentenceMinChars: merged.sentenceMinChars,
     vadSilenceMs: merged.vadSilenceMs
+  };
+}
+
+function mergeInworldConfig(incoming, existing) {
+  const def = getDefaultInworldConfig();
+  const base = existing && typeof existing === 'object' ? existing : def;
+  const inc = incoming && typeof incoming === 'object' ? incoming : {};
+  const next = { ...def, ...base, ...inc };
+  if (inc.apiKey === undefined || isMaskedSecret(inc.apiKey)) {
+    next.apiKey = base.apiKey || '';
+  } else {
+    next.apiKey = String(inc.apiKey).trim();
+  }
+  delete next.hasApiKey;
+  delete next.apiKeyMasked;
+  next.model = String(next.model || def.model).trim().slice(0, 120) || def.model;
+  next.voiceId = String(next.voiceId || def.voiceId).trim().slice(0, 120) || def.voiceId;
+  const allowedTts = new Set(['inworld-tts-2', 'inworld-tts-2-flash', 'inworld-tts-1.5-max', 'inworld-tts-1.5-mini']);
+  next.ttsModel = allowedTts.has(next.ttsModel) ? next.ttsModel : def.ttsModel;
+  next.speed = clampPipelineNum(next.speed, 0.5, 1.5, def.speed);
+  next.vadType = next.vadType === 'server_vad' ? 'server_vad' : 'semantic_vad';
+  next.vadEagerness = ['low', 'medium', 'high', 'auto'].includes(next.vadEagerness) ? next.vadEagerness : 'medium';
+  next.interruptResponse = inc.interruptResponse !== undefined ? Boolean(inc.interruptResponse) : base.interruptResponse !== false;
+  return next;
+}
+
+function mergeCartesiaConfig(incoming, existing) {
+  const def = getDefaultCartesiaConfig();
+  const base = existing && typeof existing === 'object' ? existing : def;
+  const inc = incoming && typeof incoming === 'object' ? incoming : {};
+  const next = { ...def, ...base, ...inc };
+  if (inc.apiKey === undefined || isMaskedSecret(inc.apiKey)) {
+    next.apiKey = base.apiKey || '';
+  } else {
+    next.apiKey = String(inc.apiKey).trim();
+  }
+  if (inc.llmApiKey === undefined || isMaskedSecret(inc.llmApiKey)) {
+    next.llmApiKey = base.llmApiKey || '';
+  } else {
+    next.llmApiKey = String(inc.llmApiKey).trim();
+  }
+  delete next.hasApiKey;
+  delete next.apiKeyMasked;
+  delete next.hasLlmApiKey;
+  delete next.llmApiKeyMasked;
+  next.mode = next.mode === 'agent' ? 'agent' : 'direct';
+  next.agentId = next.agentId ? String(next.agentId).trim().slice(0, 120) : null;
+  if (next.mode === 'agent' && !next.agentId) {
+    throw new Error('cartesiaConfig.agentId é obrigatório quando cartesiaConfig.mode === "agent"');
+  }
+  next.voiceId = String(next.voiceId || def.voiceId).trim().slice(0, 120) || def.voiceId;
+  const allowedTts = new Set(['sonic-3.6', 'sonic-3', 'sonic-2', 'sonic-turbo']);
+  next.ttsModel = allowedTts.has(next.ttsModel) ? next.ttsModel : def.ttsModel;
+  next.speed = clampPipelineNum(next.speed, 0.5, 1.5, def.speed);
+  next.emotion = next.emotion === null ? null : String(next.emotion || def.emotion).trim().slice(0, 60) || def.emotion;
+  next.sttModel = next.sttModel === 'ink-whisper' ? 'ink-whisper' : 'ink-2';
+  next.language = ['pt', 'en', 'es', 'auto'].includes(next.language) ? next.language : 'pt';
+  next.llmProvider = ['openai', 'ollama', 'vllm', 'gemini', 'groq', 'openai_compatible'].includes(next.llmProvider)
+    ? next.llmProvider
+    : def.llmProvider;
+  next.llmModel = String(next.llmModel || def.llmModel).trim().slice(0, 120) || def.llmModel;
+  next.llmBaseUrl = next.llmBaseUrl ? String(next.llmBaseUrl).trim().slice(0, 300) : '';
+  next.apiVersion = String(next.apiVersion || def.apiVersion).trim().slice(0, 20) || def.apiVersion;
+  return next;
+}
+
+function sanitizeInworldConfigForDto(ic) {
+  if (!ic || typeof ic !== 'object') return null;
+  const merged = mergeInworldConfig(ic, null);
+  const { apiKey, ...rest } = merged;
+  return {
+    ...rest,
+    hasApiKey: Boolean(apiKey),
+    apiKeyMasked: maskSecretTail(apiKey)
+  };
+}
+
+function sanitizeCartesiaConfigForDto(cc) {
+  if (!cc || typeof cc !== 'object') return null;
+  const merged = mergeCartesiaConfig(cc, null);
+  const { apiKey, llmApiKey, ...rest } = merged;
+  return {
+    ...rest,
+    hasApiKey: Boolean(apiKey),
+    apiKeyMasked: maskSecretTail(apiKey),
+    hasLlmApiKey: Boolean(llmApiKey),
+    llmApiKeyMasked: maskSecretTail(llmApiKey)
   };
 }
 
@@ -371,6 +490,22 @@ class TenantManager {
     return getDefaultPipelineConfig();
   }
 
+  getDefaultInworldConfig() {
+    return getDefaultInworldConfig();
+  }
+
+  getDefaultCartesiaConfig() {
+    return getDefaultCartesiaConfig();
+  }
+
+  sanitizeInworldConfigForDto(ic) {
+    return sanitizeInworldConfigForDto(ic);
+  }
+
+  sanitizeCartesiaConfigForDto(cc) {
+    return sanitizeCartesiaConfigForDto(cc);
+  }
+
   load() {
     this.tenants.clear();
     const defaultTenant = this.getDefaultTenant();
@@ -410,6 +545,12 @@ class TenantManager {
                 pipelineConfig: item.pipelineConfig
                   ? mergePipelineConfig(item.pipelineConfig, null)
                   : (item.stsEngine === 'pipeline' ? getDefaultPipelineConfig() : null),
+                inworldConfig: item.inworldConfig
+                  ? mergeInworldConfig(item.inworldConfig, null)
+                  : (item.stsEngine === 'inworld' ? getDefaultInworldConfig() : null),
+                cartesiaConfig: item.cartesiaConfig
+                  ? mergeCartesiaConfig(item.cartesiaConfig, null)
+                  : (item.stsEngine === 'cartesia' ? getDefaultCartesiaConfig() : null),
                 active: item.active !== false
               });
             }
@@ -546,6 +687,9 @@ class TenantManager {
         ...t,
         openaiApiKey: maskKey(t.openaiApiKey),
         elevenlabsApiKey: maskKey(t.elevenlabsApiKey),
+        ...(t.pipelineConfig ? { pipelineConfig: sanitizePipelineConfigForDto(t.pipelineConfig) } : {}),
+        ...(t.inworldConfig ? { inworldConfig: sanitizeInworldConfigForDto(t.inworldConfig) } : {}),
+        ...(t.cartesiaConfig ? { cartesiaConfig: sanitizeCartesiaConfigForDto(t.cartesiaConfig) } : {}),
         activeCalls: this.activeCallsPerTenant.get(id) || 0
       });
     }
@@ -618,6 +762,14 @@ class TenantManager {
         data.pipelineConfig !== undefined || normalizeStsEngine(sanitizedData.stsEngine ?? existing.stsEngine, defaultTenant.stsEngine) === 'pipeline'
           ? mergePipelineConfig(data.pipelineConfig, existing.pipelineConfig)
           : (existing.pipelineConfig || null),
+      inworldConfig:
+        data.inworldConfig !== undefined || normalizeStsEngine(sanitizedData.stsEngine ?? existing.stsEngine, defaultTenant.stsEngine) === 'inworld'
+          ? mergeInworldConfig(data.inworldConfig, existing.inworldConfig)
+          : (existing.inworldConfig || null),
+      cartesiaConfig:
+        data.cartesiaConfig !== undefined || normalizeStsEngine(sanitizedData.stsEngine ?? existing.stsEngine, defaultTenant.stsEngine) === 'cartesia'
+          ? mergeCartesiaConfig(data.cartesiaConfig, existing.cartesiaConfig)
+          : (existing.cartesiaConfig || null),
       active: data.active !== undefined ? Boolean(data.active) : existing.active !== false
     };
     this.tenants.set(data.id, merged);

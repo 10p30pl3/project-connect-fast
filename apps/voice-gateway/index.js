@@ -43,9 +43,32 @@ const { createApiRouter } = require('./utils/api-router');
 const aiProviderManager = require('./utils/ai-provider-manager');
 const ElevenLabsS2SBridge = require('./media/elevenlabs-s2s-bridge');
 const { ModularPipelineBridge } = require('./media/pipeline/modular-pipeline-bridge');
+const InworldS2SBridge = require('./media/inworld-s2s-bridge');
+const CartesiaS2SBridge = require('./media/cartesia-s2s-bridge');
 const { sendVollPlanWebhook } = require('./utils/voll-webhook');
 const { buildConnectorEvent } = require('./utils/voll-contract');
 const { buildOpenAiSessionUpdate, normalizeStsEngine } = require('./utils/openai-session-params');
+
+function formatStsEngineLogDetails(tenant = {}, engine = 'openai') {
+  if (engine === 'elevenlabs') {
+    return `Agent ID: ${tenant.elevenlabsAgentId || '--'} | Voz: ${tenant.elevenlabsVoiceId || 'Rachel'}`;
+  }
+  if (engine === 'pipeline') {
+    const pc = tenant.pipelineConfig || {};
+    return `STT: ${pc.stt?.provider || 'whisper_local'} | LLM: ${pc.llm?.model || 'gpt-4o-mini'} | TTS: ${pc.tts?.voiceId || 'pf_dora'}`;
+  }
+  if (engine === 'inworld') {
+    const ic = tenant.inworldConfig || {};
+    return `Router: ${ic.model || 'openai/gpt-4o-mini'} | TTS: ${ic.ttsModel || 'inworld-tts-2'} | Voz: ${ic.voiceId || 'Clive'}`;
+  }
+  if (engine === 'cartesia') {
+    const cc = tenant.cartesiaConfig || {};
+    return cc.mode === 'agent'
+      ? `Line Agent ID: ${cc.agentId || '--'}`
+      : `STT: ${cc.sttModel || 'ink-2'} | TTS: ${cc.ttsModel || 'sonic-3.6'} | Voz: ${cc.voiceId || '--'}`;
+  }
+  return `Modelo: ${tenant.openaiModel || 'gpt-realtime-2.1-mini'} | Voz: ${tenant.voice || 'marin'}`;
+}
 
 function createAiBridge(tenant, sipHeaders) {
   const engine = normalizeStsEngine(tenant?.stsEngine);
@@ -54,6 +77,12 @@ function createAiBridge(tenant, sipHeaders) {
   }
   if (engine === 'pipeline') {
     return new ModularPipelineBridge(tenant, sipHeaders, { callHistoryManager });
+  }
+  if (engine === 'inworld') {
+    return new InworldS2SBridge(tenant, sipHeaders, { callHistoryManager });
+  }
+  if (engine === 'cartesia') {
+    return new CartesiaS2SBridge(tenant, sipHeaders, { callHistoryManager });
   }
   return new OpenAIS2SBridge(tenant, sipHeaders);
 }
@@ -2184,9 +2213,7 @@ async function originateOutboundCall(params) {
             timestamp: new Date().toISOString(),
             type: 'AI_STS',
             message: `Motor de IA conectado: [${engine.toUpperCase()}]`,
-            details: engine === 'elevenlabs'
-              ? `Agent ID: ${tenant.elevenlabsAgentId || '--'} | Voz: ${tenant.elevenlabsVoiceId || 'Rachel'}`
-              : `Modelo: ${tenant.openaiModel || 'gpt-realtime-2.1-mini'} | Voz: ${tenant.voice || 'marin'}`
+            details: formatStsEngineLogDetails(tenant, engine)
           }
         ];
 
@@ -2850,9 +2877,7 @@ srf.invite(async (req, res) => {
             timestamp: new Date().toISOString(),
             type: 'AI_STS',
             message: `Motor de IA conectado: [${engine.toUpperCase()}]`,
-            details: engine === 'elevenlabs'
-              ? `Agent ID: ${tenant.elevenlabsAgentId || '--'} | Voz: ${tenant.elevenlabsVoiceId || 'Rachel'}`
-              : `Modelo: ${tenant.openaiModel || 'gpt-realtime-2.1-mini'} | Voz: ${tenant.voice || 'marin'}`
+            details: formatStsEngineLogDetails(tenant, engine)
           }
         ];
 

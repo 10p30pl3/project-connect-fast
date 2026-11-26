@@ -42,6 +42,18 @@ export function agentState(config: any): VoiceAgentState {
 /** Monta o tenant publicado no gateway a partir do agente cadastrado (mesmo contrato que o gateway valida). */
 export function toTenant(conn: { id: string; workspace_id: string; active: boolean }, agent: VoiceAgent, version: number): VoiceAgentTenant {
   const allowed = agent.allowedCallerIds.length ? agent.allowedCallerIds : [agent.defaultCallerId];
+  const safeInworld = agent.inworldConfig
+    ? (() => {
+        const { apiKey: _k, ...rest } = agent.inworldConfig;
+        return rest;
+      })()
+    : undefined;
+  const safeCartesia = agent.cartesiaConfig
+    ? (() => {
+        const { apiKey: _k, llmApiKey: _lk, ...rest } = agent.cartesiaConfig;
+        return rest;
+      })()
+    : undefined;
   return VoiceAgentTenantSchema.parse({
     id: conn.id,
     name: agent.name,
@@ -52,6 +64,8 @@ export function toTenant(conn: { id: string; workspace_id: string; active: boole
     voice: agent.voice,
     elevenlabsVoiceId: agent.elevenlabsVoiceId,
     elevenlabsModel: agent.elevenlabsModel,
+    ...(safeInworld ? { inworldConfig: safeInworld } : {}),
+    ...(safeCartesia ? { cartesiaConfig: safeCartesia } : {}),
     instructions: agent.instructions,
     greetingInstructions: agent.greeting ?? null,
     firstMessageMode: agent.firstMessageMode,

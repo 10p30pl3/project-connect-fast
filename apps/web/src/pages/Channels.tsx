@@ -99,7 +99,17 @@ export function ChannelsPage() {
   const q = useQuery({ queryKey: ['connections'], queryFn: () => get<{ items: Connection[] }>('/connections') });
   const tenantsQ = useQuery({
     queryKey: ['telephony', 'tenants'],
-    queryFn: () => get<{ tenants: { id: string; name: string; voice?: string }[] }>('/telephony/tenants'),
+    queryFn: () =>
+      get<{
+        tenants: {
+          id: string;
+          name: string;
+          voice?: string;
+          stsEngine?: string;
+          inworldConfig?: { voiceId?: string; ttsModel?: string } | null;
+          cartesiaConfig?: { mode?: string; agentId?: string | null; voiceId?: string; ttsModel?: string } | null;
+        }[];
+      }>('/telephony/tenants'),
     retry: false,
   });
   const setupQ = useTelephonySetupStatus();
@@ -242,6 +252,31 @@ export function ChannelsPage() {
                           <Badge tone="brand">TTS: Kokoro-82M</Badge>
                         </>
                       )}
+                      {(() => {
+                        const linkedTenant = tenantsQ.data?.tenants.find((t) => t.id === c.tenantId);
+                        if (!linkedTenant) return null;
+                        if (linkedTenant.stsEngine === 'inworld') {
+                          return (
+                            <>
+                              <Badge tone="blue">Inworld STS</Badge>
+                              <Badge tone="brand">Voz: {linkedTenant.inworldConfig?.voiceId || linkedTenant.voice || 'Clive'}</Badge>
+                            </>
+                          );
+                        }
+                        if (linkedTenant.stsEngine === 'cartesia') {
+                          return (
+                            <>
+                              <Badge tone="brand">Cartesia</Badge>
+                              <Badge tone="blue">
+                                {linkedTenant.cartesiaConfig?.mode === 'agent'
+                                  ? `Line ID: ${linkedTenant.cartesiaConfig.agentId || '--'}`
+                                  : `TTS: ${linkedTenant.cartesiaConfig?.ttsModel || 'sonic-3.6'}`}
+                              </Badge>
+                            </>
+                          );
+                        }
+                        return null;
+                      })()}
                       {canEdit ? (
                         <button
                           type="button"
@@ -588,7 +623,18 @@ export function ChannelsPage() {
                         {c.callerId && <div className="text-[11px] text-slate-400 font-sans">BINA: {c.callerId}</div>}
                         {supportsVoiceAgent(c) && (
                           <div className="text-[11px] text-brand-700 font-sans">
-                            Agente padrão: {tenantsQ.data?.tenants.find((t) => t.id === c.tenantId)?.name ?? c.tenantId ?? 'Fallback do workspace'}
+                            {(() => {
+                              const linked = tenantsQ.data?.tenants.find((t) => t.id === c.tenantId);
+                              const engTag =
+                                linked?.stsEngine === 'inworld'
+                                  ? ' · Inworld STS'
+                                  : linked?.stsEngine === 'cartesia'
+                                    ? ' · Cartesia'
+                                    : linked?.stsEngine === 'pipeline'
+                                      ? ' · Modular'
+                                      : '';
+                              return `Agente padrão: ${linked?.name ?? c.tenantId ?? 'Fallback do workspace'}${engTag}`;
+                            })()}
                           </div>
                         )}
                       </td>

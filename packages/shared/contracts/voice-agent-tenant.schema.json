@@ -23,7 +23,9 @@
         "openai",
         "openai_live",
         "elevenlabs",
-        "pipeline"
+        "pipeline",
+        "inworld",
+        "cartesia"
       ]
     },
     "openaiModel": {
@@ -152,6 +154,221 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 4
+    },
+    "inworldConfig": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "openai/gpt-4o-mini"
+        },
+        "voiceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "Clive"
+        },
+        "ttsModel": {
+          "type": "string",
+          "enum": [
+            "inworld-tts-2",
+            "inworld-tts-2-flash",
+            "inworld-tts-1.5-max",
+            "inworld-tts-1.5-mini"
+          ],
+          "default": "inworld-tts-2"
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1.5,
+          "default": 1
+        },
+        "vadType": {
+          "type": "string",
+          "enum": [
+            "semantic_vad",
+            "server_vad"
+          ],
+          "default": "semantic_vad"
+        },
+        "vadEagerness": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "auto"
+          ],
+          "default": "medium"
+        },
+        "interruptResponse": {
+          "type": "boolean",
+          "default": true
+        },
+        "apiKey": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "hasApiKey": {
+          "type": "boolean"
+        },
+        "apiKeyMasked": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "cartesiaConfig": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "agent"
+          ],
+          "default": "direct"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 120
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "voiceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+        },
+        "ttsModel": {
+          "type": "string",
+          "enum": [
+            "sonic-3.6",
+            "sonic-3",
+            "sonic-2",
+            "sonic-turbo"
+          ],
+          "default": "sonic-3.6"
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1.5,
+          "default": 1
+        },
+        "emotion": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 60
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "neutral"
+        },
+        "sttModel": {
+          "type": "string",
+          "enum": [
+            "ink-2",
+            "ink-whisper"
+          ],
+          "default": "ink-2"
+        },
+        "language": {
+          "type": "string",
+          "enum": [
+            "pt",
+            "en",
+            "es",
+            "auto"
+          ],
+          "default": "pt"
+        },
+        "llmProvider": {
+          "type": "string",
+          "enum": [
+            "openai",
+            "ollama",
+            "vllm",
+            "gemini",
+            "groq",
+            "openai_compatible"
+          ],
+          "default": "openai"
+        },
+        "llmModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "gpt-4o-mini"
+        },
+        "llmBaseUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "llmApiKey": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "hasLlmApiKey": {
+          "type": "boolean"
+        },
+        "llmApiKeyMasked": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apiVersion": {
+          "type": "string",
+          "maxLength": 20,
+          "default": "2026-08-14"
+        },
+        "apiKey": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "hasApiKey": {
+          "type": "boolean"
+        },
+        "apiKeyMasked": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "instructions": {
       "type": "string",

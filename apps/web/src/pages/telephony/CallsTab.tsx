@@ -509,7 +509,17 @@ export function CallsTab({
                     <td>
                       <Badge tone="brand">{c.tenantId || 'default'}</Badge>
                       {isAtLeast('advanced') && c.stsEngine && (
-                        <span className="ml-1 text-[11px] text-slate-500">{c.stsEngine}</span>
+                        <span className="ml-1 text-[11px] text-slate-500">
+                          {c.stsEngine === 'inworld'
+                            ? 'Inworld STS'
+                            : c.stsEngine === 'cartesia'
+                              ? 'Cartesia'
+                              : c.stsEngine === 'pipeline'
+                                ? 'Pipeline Modular'
+                                : c.stsEngine === 'elevenlabs'
+                                  ? 'ElevenLabs STS'
+                                  : c.stsEngine}
+                        </span>
                       )}
                     </td>
                     <td className="tabular-nums text-xs">
@@ -1005,7 +1015,13 @@ export function CallsTab({
                       ? 'ElevenLabs'
                       : t.stsEngine === 'openai_live'
                         ? 'OpenAI Live'
-                        : 'OpenAI Realtime'}
+                        : t.stsEngine === 'pipeline'
+                          ? 'Pipeline Modular'
+                          : t.stsEngine === 'inworld'
+                            ? 'Inworld STS'
+                            : t.stsEngine === 'cartesia'
+                              ? 'Cartesia'
+                              : 'OpenAI Realtime'}
                     )
                   </option>
                 ))}

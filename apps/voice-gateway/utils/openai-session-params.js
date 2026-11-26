@@ -1,6 +1,6 @@
 'use strict';
 
-const VALID_ENGINES = new Set(['openai', 'openai_live', 'elevenlabs', 'pipeline']);
+const VALID_ENGINES = new Set(['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia']);
 
 function normalizeStsEngine(raw, fallback = 'openai') {
   const val = String(raw || '').trim().toLowerCase();
@@ -121,8 +121,68 @@ function buildOpenAiSessionUpdate(tenant = {}, opts = {}) {
   };
 }
 
+/**
+ * Monta o payload `session.update` para a Inworld Realtime Speech-to-Speech API
+ * (com Realtime Router multi-modelo, inworld-tts-2 e semantic_vad).
+ */
+function buildInworldSessionUpdate(tenant = {}, opts = {}) {
+  const cfg = tenant?.inworldConfig && typeof tenant.inworldConfig === 'object' ? tenant.inworldConfig : {};
+  const ttsModels = new Set(['inworld-tts-2', 'inworld-tts-2-flash', 'inworld-tts-1.5-max', 'inworld-tts-1.5-mini']);
+  const vadType = cfg.vadType === 'server_vad' ? 'server_vad' : 'semantic_vad';
+  const eagerness = ['low', 'medium', 'high', 'auto'].includes(cfg.vadEagerness) ? cfg.vadEagerness : 'medium';
+  const interruptResponse = cfg.interruptResponse !== false;
+  const speed = clampNumber(cfg.speed ?? 1.0, 0.5, 1.5, 1.0);
+  const voice = String(cfg.voiceId || tenant.voice || 'Clive').trim() || 'Clive';
+  const ttsModel = ttsModels.has(cfg.ttsModel) ? cfg.ttsModel : 'inworld-tts-2';
+  const model = String(cfg.model || 'openai/gpt-4o-mini').trim() || 'openai/gpt-4o-mini';
+
+  const turnDetection =
+    vadType === 'semantic_vad'
+      ? {
+          type: 'semantic_vad',
+          eagerness,
+          create_response: true,
+          interrupt_response: interruptResponse
+        }
+      : {
+          type: 'server_vad',
+          threshold: clampNumber(opts.vadThreshold ?? tenant.vadThreshold, 0.1, 0.95, 0.45),
+          prefix_padding_ms: Math.round(clampNumber(opts.prefixPaddingMs ?? tenant.prefixPaddingMs, 0, 1000, 160)),
+          silence_duration_ms: Math.round(clampNumber(opts.silenceDurationMs ?? tenant.silenceDurationMs, 100, 2000, 300)),
+          create_response: true,
+          interrupt_response: interruptResponse
+        };
+
+  const session = {
+    type: 'realtime',
+    model,
+    instructions: String(tenant.instructions || opts.defaultInstructions || 'Você é um assistente de voz cordial em português do Brasil.').trim(),
+    output_modalities: ['audio', 'text'],
+    audio: {
+      input: {
+        turn_detection: turnDetection
+      },
+      output: {
+        voice,
+        model: ttsModel,
+        speed
+      }
+    }
+  };
+
+  if (Array.isArray(opts.tools) && opts.tools.length > 0) {
+    session.tools = opts.tools;
+  }
+
+  return {
+    type: 'session.update',
+    session
+  };
+}
+
 module.exports = {
   VALID_ENGINES,
   normalizeStsEngine,
-  buildOpenAiSessionUpdate
+  buildOpenAiSessionUpdate,
+  buildInworldSessionUpdate
 };
