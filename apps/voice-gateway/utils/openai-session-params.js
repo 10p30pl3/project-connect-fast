@@ -164,10 +164,12 @@ function buildInworldSessionUpdate(tenant = {}, opts = {}) {
     audio: {
       input: {
         format: { type: 'audio/pcm', rate: 16000 },
+        noise_reduction: { type: 'near_field' },
         transcription: { language: transcriptionLanguage },
         turn_detection: turnDetection
       },
       output: {
+        format: { type: 'audio/pcm', rate: 24000 },
         voice,
         model: ttsModel,
         speed

@@ -271,12 +271,26 @@ class StsBridgeBase extends EventEmitter {
         try { this.mediaBridge.setRecorder(this.recorder); } catch {}
       }
       if (typeof this.mediaBridge.start === 'function' && this.endpoint) {
+        if (typeof this.mediaBridge.on === 'function') {
+          this.mediaBridge.on('playback_ended', () => {
+            this.isAgentTalking = false;
+            if (this.isGreetingInProgress) {
+              void this.openCustomerChannel('greeting_audio_done');
+            }
+          });
+        }
         await this.mediaBridge.start({
           callId: this.callId,
           endpoint: this.endpoint,
           onAudio: (buf) => this._handleIncomingPcm8k(buf),
         });
       } else if (typeof this.mediaBridge.on === 'function') {
+        this.mediaBridge.on('playback_ended', () => {
+          this.isAgentTalking = false;
+          if (this.isGreetingInProgress) {
+            void this.openCustomerChannel('greeting_audio_done');
+          }
+        });
         this.mediaBridge.on('audio', (buf) => this._handleIncomingPcm8k(buf));
         this.mediaBridge.on('close', () => {
           if (!this.isTerminated) this.terminateCall('media_closed');
@@ -284,6 +298,12 @@ class StsBridgeBase extends EventEmitter {
       }
     } else if (this.endpoint) {
       this.mediaBridge = new WsMediaBridge();
+      this.mediaBridge.on('playback_ended', () => {
+        this.isAgentTalking = false;
+        if (this.isGreetingInProgress) {
+          void this.openCustomerChannel('greeting_audio_done');
+        }
+      });
       if (this.recorder && typeof this.mediaBridge.setRecorder === 'function') {
         try { this.mediaBridge.setRecorder(this.recorder); } catch {}
       }
@@ -356,10 +376,13 @@ class StsBridgeBase extends EventEmitter {
   }
 
   _endAgentPlayback() {
-    this.isAgentTalking = false;
     if (this.mediaBridge && typeof this.mediaBridge.endPlaybackStream === 'function') {
       try { this.mediaBridge.endPlaybackStream(); } catch {}
     }
+    if (this.mediaBridge && this.mediaBridge.isPlaying === true && typeof this.mediaBridge.on === 'function') {
+      return;
+    }
+    this.isAgentTalking = false;
     if (this.isGreetingInProgress) {
       void this.openCustomerChannel('greeting_audio_done');
     }
@@ -370,6 +393,7 @@ class StsBridgeBase extends EventEmitter {
     this.resampler24to8?.reset?.();
     this.resampler16to8?.reset?.();
     this.reconFilter8k?.reset?.();
+    this._resetAudioDsp?.();
     if (this.mediaBridge) {
       if (typeof this.mediaBridge.killAudio === 'function') this.mediaBridge.killAudio();
       if (typeof this.mediaBridge.clearAudioBuffer === 'function') this.mediaBridge.clearAudioBuffer();

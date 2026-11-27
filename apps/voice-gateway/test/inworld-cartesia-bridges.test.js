@@ -70,7 +70,9 @@ test('normalizeStsEngine e buildInworldSessionUpdate suportam inworld e cartesia
   });
   assert.equal(payload.type, 'session.update');
   assert.deepEqual(payload.session.audio.input.format, { type: 'audio/pcm', rate: 16000 });
+  assert.deepEqual(payload.session.audio.input.noise_reduction, { type: 'near_field' });
   assert.equal(payload.session.audio.input.transcription.language, 'pt');
+  assert.deepEqual(payload.session.audio.output.format, { type: 'audio/pcm', rate: 24000 });
   assert.equal(payload.session.audio.output.model, 'inworld-tts-2');
   assert.equal(payload.session.audio.output.voice, 'Clive');
   assert.equal(payload.session.audio.input.turn_detection.type, 'semantic_vad');
@@ -668,5 +670,88 @@ test('CartesiaS2SBridge com ink-whisper usa /stt/websocket, ignora parciais e pr
   } finally {
     await bridge.stop().catch(() => {});
     await Promise.all([mockStt.close(), mockTts.close()]);
+  }
+});
+
+test('InworldS2SBridge preserva alinhamento PCM ímpar, aplica gate em ruído baixo e reseta DSP em response.created', async () => {
+  let resolveConn;
+  const connPromise = new Promise((r) => { resolveConn = r; });
+  const mockServer = await startMockWsServer((ws) => { resolveConn(ws); });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+
+  const bridge = new InworldS2SBridge(
+    {
+      id: 'tenant-inw-dsp',
+      stsEngine: 'inworld',
+      skipInitialGreeting: true,
+      bargeinGraceSec: 0,
+      inworldConfig: { apiKey: 'dGVzdC1pbg==', voiceId: 'Maitê' },
+    },
+    {},
+    { wsUrl: mockServer.url, skipRecorder: true, skipSonar: true, costTracker },
+  );
+
+  try {
+    await bridge.start({ callId: 'call-inw-dsp', mediaBridge: media });
+    const serverSocket = await connPromise;
+
+    // 1. Ruído de piso muito baixo (< 30) deve ser zerado pelo gate de telefonia
+    const noisePcm = Buffer.alloc(960);
+    for (let i = 0; i < 480; i += 1) {
+      noisePcm.writeInt16LE(i % 2 === 0 ? 20 : -20, i * 2);
+    }
+    serverSocket.send(JSON.stringify({
+      type: 'response.output_audio.delta',
+      delta: noisePcm.toString('base64'),
+      sample_rate: 24000,
+    }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(media.chunks.length >= 1);
+    const outNoise = media.chunks[0];
+    let maxNoiseOut = 0;
+    for (let i = 0; i + 1 < outNoise.length; i += 2) {
+      maxNoiseOut = Math.max(maxNoiseOut, Math.abs(outNoise.readInt16LE(i)));
+    }
+    assert.equal(maxNoiseOut, 0);
+
+    // 2. response.created deve resetar estado de DSP e resampler
+    media.chunks = [];
+    const sine24k = Buffer.alloc(1440); // 30ms @ 24kHz (720 samples)
+    for (let i = 0; i < 720; i += 1) {
+      sine24k.writeInt16LE(Math.round(8000 * Math.sin((2 * Math.PI * 500 * i) / 24000)), i * 2);
+    }
+    // Divide em chunk ímpar + complemento para validar _pcmByteCarry
+    const partA = sine24k.subarray(0, 721);
+    const partB = sine24k.subarray(721);
+
+    serverSocket.send(JSON.stringify({ type: 'response.created' }));
+    serverSocket.send(JSON.stringify({
+      type: 'response.output_audio.delta',
+      delta: partA.toString('base64'),
+      sample_rate: 24000,
+    }));
+    serverSocket.send(JSON.stringify({
+      type: 'response.output_audio.delta',
+      delta: partB.toString('base64'),
+      sample_rate: 24000,
+    }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(bridge._pcmByteCarry.length, 0);
+    const combinedVoice = Buffer.concat(media.chunks);
+    assert.equal(combinedVoice.length, 480); // 1440 / 3 bytes exatos @ 8kHz
+    let maxVoice = 0;
+    for (let i = 0; i + 1 < combinedVoice.length; i += 2) {
+      maxVoice = Math.max(maxVoice, Math.abs(combinedVoice.readInt16LE(i)));
+    }
+    assert.ok(maxVoice > 5000 && maxVoice < 32768);
+
+    await bridge.stop();
+  } finally {
+    await bridge.stop().catch(() => {});
+    await mockServer.close();
   }
 });

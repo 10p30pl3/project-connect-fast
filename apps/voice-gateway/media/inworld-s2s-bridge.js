@@ -25,6 +25,60 @@ class InworldS2SBridge extends StsBridgeBase {
     this.lastUsage = null;
     this.ttsCharacters = 0;
     this.bargeInConsecutiveFrames = 0;
+    this.outputSampleRate = 24000;
+    this._pcmByteCarry = Buffer.alloc(0);
+    this._hpPrevIn = 0;
+    this._hpPrevOut = 0;
+    this._gateEnv = 0;
+  }
+
+  _resetAudioDsp() {
+    this.resampler24to8?.reset?.();
+    this.resampler16to8?.reset?.();
+    this.reconFilter8k?.reset?.();
+    this._pcmByteCarry = Buffer.alloc(0);
+    this._hpPrevIn = 0;
+    this._hpPrevOut = 0;
+    this._gateEnv = 0;
+  }
+
+  _conditionTelephonyPcm8k(pcm8k) {
+    if (!pcm8k || pcm8k.length < 2) return Buffer.alloc(0);
+    const samples = pcm8k.length >> 1;
+    const out = Buffer.allocUnsafe(samples * 2);
+    let hpIn = this._hpPrevIn;
+    let hpOut = this._hpPrevOut;
+    let env = this._gateEnv;
+
+    for (let i = 0; i < samples; i++) {
+      const x = pcm8k.readInt16LE(i * 2);
+      // Passa-alta 1a ordem (~100Hz @ 8kHz) remove DC/rumble sub-sonico antes do u-law
+      const hp = x - hpIn + 0.92 * hpOut;
+      hpIn = x;
+      hpOut = hp;
+
+      const absHp = Math.abs(hp);
+      env = absHp > env ? env * 0.7 + absHp * 0.3 : env * 0.96 + absHp * 0.04;
+
+      let y = 0;
+      if (env >= 45) {
+        y = hp * 1.25;
+        // Soft-limiter suave acima de 26000 para evitar clipping
+        if (y > 26000) {
+          y = 26000 + (y - 26000) / (1 + (y - 26000) / 6767);
+        } else if (y < -26000) {
+          y = -26000 + (y + 26000) / (1 + (-y - 26000) / 6767);
+        }
+        if (y > 32767) y = 32767;
+        else if (y < -32768) y = -32768;
+      }
+      out.writeInt16LE(Math.round(y), i * 2);
+    }
+
+    this._hpPrevIn = hpIn;
+    this._hpPrevOut = hpOut;
+    this._gateEnv = env;
+    return out;
   }
 
   getCredentials() {
@@ -244,6 +298,24 @@ class InworldS2SBridge extends StsBridgeBase {
 
     const { interruptResponse } = this.getCredentials();
 
+    if (msg.type === 'session.created' || msg.type === 'session.updated') {
+      const rate = Number(msg.session?.audio?.output?.format?.rate);
+      if (rate === 8000 || rate === 16000 || rate === 24000) {
+        this.outputSampleRate = rate;
+      }
+      return;
+    }
+
+    if (msg.type === 'response.created') {
+      this._resetAudioDsp();
+      return;
+    }
+
+    if (msg.type === 'response.cancelled') {
+      this._clearPlaybackBuffer();
+      return;
+    }
+
     if (msg.type === 'input_audio_buffer.speech_started') {
       this.speechStartAt = Date.now();
       if (this.isAgentTalking && interruptResponse && this.canTriggerBargeIn()) {
@@ -261,21 +333,31 @@ class InworldS2SBridge extends StsBridgeBase {
       const b64 = msg.delta || '';
       if (!b64) return;
       this.greetingDelivered = true;
-      const pcm = Buffer.from(b64, 'base64');
-      const rate = Number(msg.sample_rate || 24000);
+      let pcm = Buffer.from(b64, 'base64');
+      if (this._pcmByteCarry.length > 0) {
+        pcm = Buffer.concat([this._pcmByteCarry, pcm]);
+        this._pcmByteCarry = Buffer.alloc(0);
+      }
+      if ((pcm.length & 1) !== 0) {
+        this._pcmByteCarry = Buffer.from(pcm.subarray(pcm.length - 1));
+        pcm = pcm.subarray(0, pcm.length - 1);
+      }
+      if (pcm.length < 2) return;
+
+      const rate = Number(msg.sample_rate || this.outputSampleRate || 24000);
       const pcm8k = rate === 16000
         ? this.resampler16to8.process(pcm)
         : rate === 8000
-          ? pcm
+          ? this.reconFilter8k.process(pcm)
           : this.resampler24to8.process(pcm);
-      const smoothed = this.reconFilter8k.process(pcm8k);
+      const conditioned = this._conditionTelephonyPcm8k(pcm8k);
 
       if (this.speechStartAt && this.firstAudioLoggedTurn !== this.turnIndex) {
         this.firstAudioLoggedTurn = this.turnIndex;
         this.recordLatencySample(Date.now() - this.speechStartAt, this.lastBargeInStopMs);
         this.speechStartAt = null;
       }
-      this._pushAgentPcm8k(smoothed);
+      this._pushAgentPcm8k(conditioned);
       return;
     }
 
@@ -324,6 +406,8 @@ class InworldS2SBridge extends StsBridgeBase {
       ) {
         this.toolsFallbackApplied = true;
         console.warn(`[${this.callId}] ⚠️ Plano Inworld sem suporte a tool calling — reconfigurando sessão sem tools e retomando atendimento.`);
+        this._clearPlaybackBuffer();
+        this._resetAudioDsp();
         this._sendEvent(buildInworldSessionUpdate(this.tenant, { tools: [], clearTools: true }));
         if (!this.greetingDelivered && !this.tenant.skipInitialGreeting) {
           this.greetingSent = false;
