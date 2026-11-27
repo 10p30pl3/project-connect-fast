@@ -266,6 +266,14 @@ class CartesiaS2SBridge extends StsBridgeBase {
     }
   }
 
+  _buildSttWsUrl(creds = this.getCredentials()) {
+    const lang = creds.language === 'auto' ? 'pt' : creds.language;
+    if (creds.sttModel === 'ink-whisper') {
+      return `wss://api.cartesia.ai/stt/websocket?model=ink-whisper&language=${encodeURIComponent(lang)}&encoding=pcm_s16le&sample_rate=16000&min_volume=0.05&max_silence_duration_secs=0.5`;
+    }
+    return `wss://api.cartesia.ai/stt/turns/websocket?model=${encodeURIComponent(creds.sttModel)}&language=${encodeURIComponent(lang)}&encoding=pcm_s16le&sample_rate=16000`;
+  }
+
   // =========================================================================
   // MODO B: Cartesia Direto (Ink STT -> LlmAdapter SSE + SentenceChunker -> Sonic TTS)
   // =========================================================================
@@ -284,10 +292,11 @@ class CartesiaS2SBridge extends StsBridgeBase {
 
     const headers = {
       Authorization: `Bearer ${creds.apiKey}`,
+      'X-API-Key': creds.apiKey,
       'Cartesia-Version': creds.apiVersion,
     };
 
-    const defaultStt = `wss://api.cartesia.ai/stt/turns/websocket?model=${encodeURIComponent(creds.sttModel)}&language=${encodeURIComponent(creds.language)}&encoding=pcm_s16le&sample_rate=16000`;
+    const defaultStt = this._buildSttWsUrl(creds);
     const defaultTts = `wss://api.cartesia.ai/tts/websocket?cartesia_version=${encodeURIComponent(creds.apiVersion)}`;
     const sttUrl = this.options.sttWsUrl || defaultStt;
     const ttsUrl = this.options.ttsWsUrl || defaultTts;
@@ -325,21 +334,40 @@ class CartesiaS2SBridge extends StsBridgeBase {
           console.error(`[${this.callId}] 🔴 Erro Cartesia Ink STT:`, JSON.stringify(msg));
           return;
         }
-        if (msg.type === 'turn.end' && msg.transcript && String(msg.transcript).trim()) {
-          this.speechStartAt = Date.now();
-          const text = String(msg.transcript).trim();
-          this.recordTranscriptTurn('Cliente', text);
-          void this._runDirectTurn(text);
+        let text = '';
+        if (msg.type === 'turn.end' && msg.transcript) {
+          text = String(msg.transcript).trim();
+        } else if (msg.type === 'transcript' && msg.is_final === true && msg.text) {
+          text = String(msg.text).trim();
         }
+        if (!text || !/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(text)) return;
+        if (this.isBargeinGraceActive()) return;
+
+        this.speechStartAt = Date.now();
+        this.recordTranscriptTurn('Cliente', text);
+        void this._runDirectTurn(text);
       });
-      this.sttSocket.on('error', () => {
+      this.sttSocket.on('unexpected-response', (_req, upRes) => {
+        const statusCode = upRes?.statusCode || 502;
+        console.error(`[${this.callId}] 🔴 Handshake Cartesia Ink STT rejeitado (HTTP ${statusCode})`);
         if (!settled) {
           this.terminateCall('cartesia_stt_failed');
           done(false);
         }
       });
-      this.sttSocket.on('close', () => {
-        if (!this.isTerminated) this.terminateCall('cartesia_stt_disconnected');
+      this.sttSocket.on('error', (err) => {
+        console.error(`[${this.callId}] 🔴 Erro WS Cartesia Ink STT:`, err?.message || err);
+        if (!settled) {
+          this.terminateCall('cartesia_stt_failed');
+          done(false);
+        }
+      });
+      this.sttSocket.on('close', (code, reason) => {
+        const reasonStr = reason ? reason.toString('utf8') : '';
+        if (!this.isTerminated) {
+          console.warn(`[${this.callId}] ⚠️ Cartesia Ink STT fechado inesperadamente (WS ${code}${reasonStr ? `: ${reasonStr}` : ''})`);
+          this.terminateCall('cartesia_stt_disconnected');
+        }
         done(false);
       });
     });
@@ -384,14 +412,27 @@ class CartesiaS2SBridge extends StsBridgeBase {
           this._endAgentPlayback();
         }
       });
-      this.ttsSocket.on('error', () => {
+      this.ttsSocket.on('unexpected-response', (_req, upRes) => {
+        const statusCode = upRes?.statusCode || 502;
+        console.error(`[${this.callId}] 🔴 Handshake Cartesia Sonic TTS rejeitado (HTTP ${statusCode})`);
         if (!settled) {
           this.terminateCall('cartesia_tts_failed');
           done(false);
         }
       });
-      this.ttsSocket.on('close', () => {
-        if (!this.isTerminated) this.terminateCall('cartesia_tts_disconnected');
+      this.ttsSocket.on('error', (err) => {
+        console.error(`[${this.callId}] 🔴 Erro WS Cartesia Sonic TTS:`, err?.message || err);
+        if (!settled) {
+          this.terminateCall('cartesia_tts_failed');
+          done(false);
+        }
+      });
+      this.ttsSocket.on('close', (code, reason) => {
+        const reasonStr = reason ? reason.toString('utf8') : '';
+        if (!this.isTerminated) {
+          console.warn(`[${this.callId}] ⚠️ Cartesia Sonic TTS fechado inesperadamente (WS ${code}${reasonStr ? `: ${reasonStr}` : ''})`);
+          this.terminateCall('cartesia_tts_disconnected');
+        }
         done(false);
       });
     });
@@ -485,6 +526,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
         for (const tc of llmRes.toolCalls) {
           let args = {};
           try { args = tc.arguments ? JSON.parse(tc.arguments) : {}; } catch {}
+          console.log(`[${this.callId}] 🛠️ Tool Cartesia executada (${tc.name}):`, JSON.stringify(args));
           await this._executeToolCall(tc.name, args);
         }
       }
@@ -521,7 +563,8 @@ class CartesiaS2SBridge extends StsBridgeBase {
 
     if (this.sttSocket && this.sttSocket.readyState === 1) {
       try {
-        this.sttSocket.send(upsample8to16(pcm8k));
+        const audio16k = this.isBargeinGraceActive() ? Buffer.alloc(pcm8k.length * 2) : upsample8to16(pcm8k);
+        this.sttSocket.send(audio16k);
       } catch {}
     }
   }

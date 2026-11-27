@@ -581,3 +581,92 @@ test('Tratamento de credencial ausente, agentId inválido, coexistência multi-m
     if (savedCarEnv !== undefined) process.env.CARTESIA_API_KEY = savedCarEnv;
   }
 });
+
+test('CartesiaS2SBridge com ink-whisper usa /stt/websocket, ignora parciais e processa is_final', async () => {
+  let resolveStt;
+  let capturedSttUrl = '';
+  const sttConnPromise = new Promise((r) => { resolveStt = r; });
+  const sonicPayloads = [];
+  const llmPrompts = [];
+
+  const mockStt = await startMockWsServer((ws, req) => {
+    capturedSttUrl = req.url || '';
+    resolveStt(ws);
+  });
+  const mockTts = await startMockWsServer((ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      sonicPayloads.push(msg);
+      if (!msg.cancel && msg.transcript?.trim()) {
+        const mulaw = linear16ToMulaw(Buffer.alloc(320));
+        ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+      }
+    });
+  });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+
+  const mockLlmAdapter = {
+    async streamChat(messages, opts) {
+      llmPrompts.push(messages[messages.length - 1]?.content || '');
+      opts.onTextDelta('Perfeito! Posso explicar como funciona.');
+      return { text: 'Perfeito! Posso explicar como funciona.', toolCalls: [], usage: { promptTokens: 25, completionTokens: 8 } };
+    },
+  };
+
+  const bridge = new CartesiaS2SBridge(
+    {
+      id: 'tenant-car-whisper',
+      stsEngine: 'cartesia',
+      skipInitialGreeting: true,
+      bargeinGraceSec: 0,
+      cartesiaConfig: {
+        mode: 'direct',
+        voiceId: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4',
+        ttsModel: 'sonic-3.6',
+        sttModel: 'ink-whisper',
+        language: 'pt',
+        apiKey: 'car-key-whisper',
+      },
+    },
+    {},
+    {
+      sttWsUrl: mockStt.url,
+      ttsWsUrl: mockTts.url,
+      llmAdapter: mockLlmAdapter,
+      skipRecorder: true,
+      skipSonar: true,
+      costTracker,
+    },
+  );
+
+  try {
+    const builtUrl = bridge._buildSttWsUrl();
+    assert.match(builtUrl, /^wss:\/\/api\.cartesia\.ai\/stt\/websocket\?/);
+    assert.match(builtUrl, /model=ink-whisper/);
+    assert.match(builtUrl, /language=pt/);
+    assert.match(builtUrl, /min_volume=0\.05/);
+    assert.match(builtUrl, /max_silence_duration_secs=0\.5/);
+
+    await bridge.start({ callId: 'call-car-whisper', mediaBridge: media });
+    const sttWs = await sttConnPromise;
+    assert.ok(capturedSttUrl !== undefined);
+
+    sttWs.send(JSON.stringify({ type: 'transcript', text: 'Tudo', is_final: false }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(llmPrompts.length, 0);
+
+    sttWs.send(JSON.stringify({ type: 'transcript', text: 'Tudo bem, quero saber mais.', is_final: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(llmPrompts, ['Tudo bem, quero saber mais.']);
+    assert.ok(sonicPayloads.length >= 1);
+    assert.ok(media.chunks.length >= 1);
+
+    await bridge.stop();
+  } finally {
+    await bridge.stop().catch(() => {});
+    await Promise.all([mockStt.close(), mockTts.close()]);
+  }
+});

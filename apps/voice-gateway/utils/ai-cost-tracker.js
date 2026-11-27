@@ -125,7 +125,8 @@ class AiCostTracker {
       const completionTokens = Number(usage.output_tokens ?? usage.completionTokens ?? 0);
       const chars = Number(usage.ttsCharacters ?? usage.characters ?? 0);
 
-      let sttCost = sttMinutes * 0.004;
+      const sttRatePerMin = String(model || '').includes('ink-whisper') ? 0.0023 : 0.0068;
+      let sttCost = sttMinutes * sttRatePerMin;
       let llmCost = ((promptTokens * 0.15) + (completionTokens * 0.60)) / 1_000_000;
       let ttsCost = chars > 0 ? chars * 0.000038 : sttMinutes * 0.025;
       if (isManaged) {

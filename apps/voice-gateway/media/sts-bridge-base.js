@@ -485,9 +485,16 @@ class StsBridgeBase extends EventEmitter {
       }
     } else if (toolName === 'spam') {
       result = { ok: true, status: 'spam_hangup', reason: args?.reason || 'spam' };
-      setTimeout(() => {
-        if (!this.isTerminated) this.terminateCall('tool_spam');
-      }, 250).unref?.();
+      const deadline = Date.now() + 3500;
+      const waitPlaybackAndHangup = () => {
+        if (this.isTerminated) return;
+        if (this.isAgentTalking && Date.now() < deadline) {
+          setTimeout(waitPlaybackAndHangup, 120).unref?.();
+          return;
+        }
+        this.terminateCall('tool_spam');
+      };
+      setTimeout(waitPlaybackAndHangup, this.isAgentTalking ? 150 : 250).unref?.();
     } else {
       const customTool = (this.tenant?.tools || []).find((t) => t.name === toolName);
       if (customTool) {

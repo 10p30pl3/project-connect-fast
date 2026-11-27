@@ -291,7 +291,7 @@ export function CartesiaConfigPanel({ value, tenantId, onChange }: Props) {
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field
               label="Reconhecimento (Ink STT)"
-              tooltip="ink-2 possui detecção nativa de fim de turno otimizada para chamadas de voz."
+              tooltip="ink-whisper suporta PT-BR (~3x mais econômico); ink-2 suporta EN/ES/FR/HI/JA com detecção nativa de turno."
             >
               {(f) => (
                 <Select
