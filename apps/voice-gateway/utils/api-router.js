@@ -1,5 +1,6 @@
 const { requireCallerId } = require('./env-defaults');
 const { validateCallRequest, validateAgentTenant, checkOrderAgainstTenant, redactTenant } = require('./voll-contract');
+const WebSocket = require('ws');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -1860,49 +1861,54 @@ function createApiRouter({ activeBridges, tenantManager, fsPool, whisperPool, me
             return true;
           }
 
-          let authRes = await fetch('https://api.inworld.ai/tts/v1/voices', {
-            method: 'GET',
-            headers: { Authorization: `Basic ${apiKey}` },
-            signal: AbortSignal.timeout(6000),
+          const probeResult = await new Promise((resolve) => {
+            let settled = false;
+            const finish = (result) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve(result);
+            };
+            let ws;
+            const timer = setTimeout(() => {
+              try { ws?.terminate(); } catch {}
+              finish({ ok: false, errorCode: 'upstream_error', details: 'Timeout ao conectar na Inworld Realtime STS (6s).' });
+            }, 6000);
+            try {
+              ws = new WebSocket('wss://api.inworld.ai/api/v1/realtime/session?key=healthcheck&protocol=realtime', {
+                headers: { Authorization: `Basic ${apiKey}` },
+              });
+              ws.on('open', () => {
+                try { ws.close(); } catch {}
+                finish({ ok: true });
+              });
+              ws.on('unexpected-response', (_req, upRes) => {
+                const statusCode = upRes?.statusCode || 502;
+                try { ws.terminate(); } catch {}
+                if (statusCode === 401 || statusCode === 403) {
+                  finish({ ok: false, errorCode: 'auth_failed', details: `Falha de autenticação na Inworld Realtime (HTTP ${statusCode}).` });
+                } else {
+                  finish({ ok: false, errorCode: 'upstream_error', details: `Erro Inworld Realtime HTTP ${statusCode}` });
+                }
+              });
+              ws.on('error', (wsErr) => {
+                try { ws.terminate(); } catch {}
+                finish({ ok: false, errorCode: 'upstream_error', details: String(wsErr?.message || wsErr).slice(0, 180) });
+              });
+            } catch (wsInitErr) {
+              finish({ ok: false, errorCode: 'upstream_error', details: String(wsInitErr?.message || wsInitErr).slice(0, 180) });
+            }
           });
-          if (authRes.status === 404 || authRes.status === 405) {
-            authRes = await fetch('https://api.inworld.ai/tts/v1/voice', {
-              method: 'POST',
-              headers: {
-                Authorization: `Basic ${apiKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                text: 'Teste de conectividade.',
-                voiceId: cfg.voiceId || 'Clive',
-                modelId: cfg.ttsModel || 'inworld-tts-2',
-              }),
-              signal: AbortSignal.timeout(6000),
-            });
-          }
 
           const latencyMs = Date.now() - started;
-          if (authRes.status === 401 || authRes.status === 403) {
+          if (!probeResult.ok) {
             sendJson(res, 200, {
               ok: false,
               stsEngine: 'inworld',
               latencyMs,
-              errorCode: 'auth_failed',
+              errorCode: probeResult.errorCode,
               checks: {
-                auth: { ok: false, details: `Falha de autenticação na Inworld (HTTP ${authRes.status}).` },
-              },
-            });
-            return true;
-          }
-          if (!authRes.ok) {
-            const errTxt = await authRes.text().catch(() => '');
-            sendJson(res, 200, {
-              ok: false,
-              stsEngine: 'inworld',
-              latencyMs,
-              errorCode: 'upstream_error',
-              checks: {
-                auth: { ok: false, details: errTxt.slice(0, 180) || `Erro Inworld HTTP ${authRes.status}` },
+                auth: { ok: false, details: probeResult.details },
               },
             });
             return true;
@@ -1912,7 +1918,7 @@ function createApiRouter({ activeBridges, tenantManager, fsPool, whisperPool, me
             stsEngine: 'inworld',
             latencyMs,
             checks: {
-              auth: { ok: true, latencyMs, details: 'Credencial Inworld autenticada' },
+              auth: { ok: true, latencyMs, details: 'Inworld Realtime STS acessível' },
               realtime: { ok: true, latencyMs, details: `Router ${cfg.model} · Voz ${cfg.voiceId} (${cfg.ttsModel})` },
             },
           });

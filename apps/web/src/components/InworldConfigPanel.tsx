@@ -27,7 +27,7 @@ const INWORLD_MODELS = [
   { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash (Router Inworld)' },
 ];
 
-const INWORLD_VOICES = ['Clive', 'Sarah', 'Hades', 'Ashley', 'Dennis'];
+const INWORLD_VOICES = ['Heitor', 'Maitê', 'Clive', 'Sarah', 'Hades', 'Ashley', 'Dennis'];
 
 export function InworldConfigPanel({ value, tenantId, onChange }: Props) {
   const toast = useToast();
@@ -61,7 +61,7 @@ export function InworldConfigPanel({ value, tenantId, onChange }: Props) {
         body: JSON.stringify({
           engine: 'inworld',
           tenantId,
-          voice: value.voiceId || 'Clive',
+          voice: value.voiceId || 'Heitor',
           model: value.ttsModel || 'inworld-tts-2',
           speed: value.speed ?? 1.0,
           apiKey: value.apiKey || undefined,

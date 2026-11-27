@@ -113,6 +113,14 @@ class CartesiaS2SBridge extends StsBridgeBase {
     return new this.WebSocketClass(url, { headers });
   }
 
+  _sanitizeId(raw) {
+    return String(raw || 'call').replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+
+  _makeContextId(suffix) {
+    return `${this._sanitizeId(this.callId)}-${suffix}`;
+  }
+
   // =========================================================================
   // MODO A: Agente Gerenciado Cartesia Line
   // =========================================================================
@@ -150,7 +158,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
       }
 
       this.agentSocket.on('open', () => {
-        this.streamId = this.callId;
+        this.streamId = this._sanitizeId(this.callId);
         this._sendAgent({
           event: 'start',
           stream_id: this.streamId,
@@ -173,6 +181,10 @@ class CartesiaS2SBridge extends StsBridgeBase {
         try {
           msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
         } catch {
+          return;
+        }
+        if (msg.event === 'error' || msg.type === 'error' || msg.error || Number(msg.status_code) >= 400) {
+          console.error(`[${this.callId}] 🔴 Erro Cartesia Agent:`, JSON.stringify(msg));
           return;
         }
         if (msg.event === 'ack') {
@@ -309,6 +321,10 @@ class CartesiaS2SBridge extends StsBridgeBase {
         if (this.isTerminated) return;
         let msg;
         try { msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')); } catch { return; }
+        if (msg.type === 'error' || msg.error || Number(msg.status_code) >= 400) {
+          console.error(`[${this.callId}] 🔴 Erro Cartesia Ink STT:`, JSON.stringify(msg));
+          return;
+        }
         if (msg.type === 'turn.end' && msg.transcript && String(msg.transcript).trim()) {
           this.speechStartAt = Date.now();
           const text = String(msg.transcript).trim();
@@ -347,6 +363,9 @@ class CartesiaS2SBridge extends StsBridgeBase {
         if (this.isTerminated) return;
         let msg;
         try { msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')); } catch { return; }
+        if (msg.type === 'error' || msg.error || Number(msg.status_code) >= 400) {
+          console.error(`[${this.callId}] 🔴 Erro Cartesia Sonic TTS:`, JSON.stringify(msg));
+        }
         if (msg.context_id && this.activeContextId && msg.context_id !== this.activeContextId) {
           // Descarta chunks obsoletos pós-barge-in
           return;
@@ -383,9 +402,13 @@ class CartesiaS2SBridge extends StsBridgeBase {
     const greeting = String(this.tenant.greetingInstructions || '').trim();
     if (!greeting && this.tenant.firstMessageMode === 'assistant-waits-for-user') return;
     this.greetingSent = true;
-    const text = greeting || 'Olá! Aqui é o atendimento inteligente da Voll. Como posso ajudar hoje?';
+    let text = greeting || 'Olá! Aqui é o atendimento inteligente da Voll. Como posso ajudar hoje?';
+    if (greeting && /^(diga|cumprimente|fale|responda)\b/i.test(greeting)) {
+      const match = greeting.match(/['"“]([^'"”]{4,})['"”]/);
+      if (match?.[1]) text = match[1].trim();
+    }
     void this._beginGreetingGrace();
-    const ctxId = `${this.callId}-g-${++this.turnGeneration}`;
+    const ctxId = this._makeContextId(`g-${++this.turnGeneration}`);
     this._sendSonicChunk(text, ctxId, false, creds);
     this.recordTranscriptTurn('Atendente', text);
   }
@@ -419,7 +442,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
       try { this.activeAbortController.abort(new Error('superseded_turn')); } catch {}
     }
     const gen = ++this.turnGeneration;
-    const contextId = `${this.callId}-t-${gen}`;
+    const contextId = this._makeContextId(`t-${gen}`);
     this.activeContextId = contextId;
     this.activeAbortController = new AbortController();
     const { signal } = this.activeAbortController;
@@ -539,7 +562,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
     if (creds.mode === 'agent') {
       this._sendAgent({ event: 'user_message', stream_id: this.streamId, text: String(text) });
     } else {
-      const ctxId = `${this.callId}-say-${++this.turnGeneration}`;
+      const ctxId = this._makeContextId(`say-${++this.turnGeneration}`);
       this._sendSonicChunk(String(text), ctxId, false, creds);
       this.recordTranscriptTurn('Atendente', String(text));
     }

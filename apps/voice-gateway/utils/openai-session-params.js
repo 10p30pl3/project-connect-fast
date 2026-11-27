@@ -153,6 +153,8 @@ function buildInworldSessionUpdate(tenant = {}, opts = {}) {
           interrupt_response: interruptResponse
         };
 
+  const transcriptionLanguage = String(tenant.openaiTranscriptionLanguage || 'pt').trim() || 'pt';
+
   const session = {
     type: 'realtime',
     model,
@@ -160,6 +162,8 @@ function buildInworldSessionUpdate(tenant = {}, opts = {}) {
     output_modalities: ['audio', 'text'],
     audio: {
       input: {
+        format: { type: 'audio/pcm', rate: 16000 },
+        transcription: { language: transcriptionLanguage },
         turn_detection: turnDetection
       },
       output: {
@@ -170,7 +174,9 @@ function buildInworldSessionUpdate(tenant = {}, opts = {}) {
     }
   };
 
-  if (Array.isArray(opts.tools) && opts.tools.length > 0) {
+  if (opts.clearTools === true) {
+    session.tools = [];
+  } else if (Array.isArray(opts.tools) && opts.tools.length > 0) {
     session.tools = opts.tools;
   }
 

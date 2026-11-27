@@ -19,6 +19,8 @@ class InworldS2SBridge extends StsBridgeBase {
     this.inworldConnected = false;
     this.inworldReady = false;
     this.greetingSent = false;
+    this.greetingDelivered = false;
+    this.toolsFallbackApplied = false;
     this.costRecorded = false;
     this.lastUsage = null;
     this.ttsCharacters = 0;
@@ -157,10 +159,13 @@ class InworldS2SBridge extends StsBridgeBase {
     void this._beginGreetingGrace();
     const promptText =
       greeting || 'Olá! Aqui é o assistente virtual da Voll. Como posso ajudar você hoje?';
+    const instructions = /^(diga|cumprimente|fale|responda)\b/i.test(greeting)
+      ? greeting
+      : `Cumprimente o cliente imediatamente dizendo exatamente ou de forma equivalente: "${promptText}"`;
     this._sendEvent({
       type: 'response.create',
       response: {
-        instructions: `Cumprimente o cliente imediatamente dizendo exatamente ou de forma equivalente: "${promptText}"`,
+        instructions,
       },
     });
   }
@@ -255,6 +260,7 @@ class InworldS2SBridge extends StsBridgeBase {
     if (msg.type === 'response.output_audio.delta' || msg.type === 'response.audio.delta') {
       const b64 = msg.delta || '';
       if (!b64) return;
+      this.greetingDelivered = true;
       const pcm = Buffer.from(b64, 'base64');
       const rate = Number(msg.sample_rate || 24000);
       const pcm8k = rate === 16000
@@ -310,7 +316,21 @@ class InworldS2SBridge extends StsBridgeBase {
     }
 
     if (msg.type === 'error') {
-      console.error(`[${this.callId}] 🔴 Evento de erro Inworld:`, msg.error || msg);
+      console.error(`[${this.callId}] 🔴 Evento de erro Inworld:`, JSON.stringify(msg.error || msg));
+      const errMsg = String(msg.error?.message || '').toLowerCase();
+      if (
+        !this.toolsFallbackApplied &&
+        (errMsg.includes('tool calling') || (msg.error?.code === 'invalid_request' && errMsg.includes('billing')))
+      ) {
+        this.toolsFallbackApplied = true;
+        console.warn(`[${this.callId}] ⚠️ Plano Inworld sem suporte a tool calling — reconfigurando sessão sem tools e retomando atendimento.`);
+        this._sendEvent(buildInworldSessionUpdate(this.tenant, { tools: [], clearTools: true }));
+        if (!this.greetingDelivered && !this.tenant.skipInitialGreeting) {
+          this.greetingSent = false;
+          this._maybeSendGreeting();
+        }
+        return;
+      }
       if (!this.inworldReady) {
         this.failureStage = 'ai_provider';
         this.terminateCall('inworld_provider_error');

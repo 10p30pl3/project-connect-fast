@@ -69,10 +69,79 @@ test('normalizeStsEngine e buildInworldSessionUpdate suportam inworld e cartesia
     },
   });
   assert.equal(payload.type, 'session.update');
+  assert.deepEqual(payload.session.audio.input.format, { type: 'audio/pcm', rate: 16000 });
+  assert.equal(payload.session.audio.input.transcription.language, 'pt');
   assert.equal(payload.session.audio.output.model, 'inworld-tts-2');
   assert.equal(payload.session.audio.output.voice, 'Clive');
   assert.equal(payload.session.audio.input.turn_detection.type, 'semantic_vad');
   assert.equal(payload.session.audio.input.turn_detection.eagerness, 'high');
+});
+
+test('InworldS2SBridge faz fallback automático sem tools quando plano Inworld restringe tool calling', async () => {
+  const sessionUpdates = [];
+  let responseCreates = 0;
+  let resolveConn;
+  const connPromise = new Promise((r) => { resolveConn = r; });
+
+  const mockServer = await startMockWsServer((ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'session.update') {
+        sessionUpdates.push(msg);
+      } else if (msg.type === 'response.create') {
+        responseCreates += 1;
+        if (responseCreates === 1) {
+          ws.send(JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'invalid_request_error',
+              code: 'invalid_request',
+              message: 'Tool calling is currently restricted on your plan.',
+            },
+          }));
+        } else {
+          ws.send(JSON.stringify({
+            type: 'response.output_audio.delta',
+            delta: Buffer.alloc(960).toString('base64'),
+            sample_rate: 24000,
+          }));
+        }
+      }
+    });
+    resolveConn(ws);
+  });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+
+  const bridge = new InworldS2SBridge(
+    {
+      id: 'tenant-inworld-fallback',
+      stsEngine: 'inworld',
+      instructions: 'Seja objetivo e cordial em PT-BR.',
+      greetingInstructions: 'Olá! Teste Inworld.',
+      bargeinGraceSec: 0,
+      inworldConfig: { apiKey: 'dGVzdC1pbg==' },
+    },
+    {},
+    { wsUrl: mockServer.url, skipRecorder: true, skipSonar: true, costTracker },
+  );
+
+  try {
+    await bridge.start({ callId: 'call-inw-fb', mediaBridge: media });
+    await connPromise;
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(sessionUpdates.length, 2);
+    assert.ok(Array.isArray(sessionUpdates[0].session.tools) && sessionUpdates[0].session.tools.length > 0);
+    assert.deepEqual(sessionUpdates[1].session.tools, []);
+    assert.equal(responseCreates, 2);
+    assert.ok(media.chunks.length > 0);
+  } finally {
+    await bridge.stop().catch(() => {});
+    await mockServer.close();
+  }
 });
 
 test('redactTenant e tenantManager preservam e mascaram credenciais de Inworld e Cartesia', () => {
@@ -361,6 +430,83 @@ test('CartesiaS2SBridge modo direct orquestra Ink turn.end -> LLM SSE -> Sonic c
       assert.equal(media.chunks.length, chunksBefore);
     }
 
+    await bridge.stop();
+  } finally {
+    await bridge.stop().catch(() => {});
+    await Promise.all([mockStt.close(), mockTts.close()]);
+  }
+});
+
+test('CartesiaS2SBridge sanitiza callId com ponto em context_id na saudação e nos turnos', async () => {
+  let resolveStt;
+  let resolveTts;
+  const sttConnPromise = new Promise((r) => { resolveStt = r; });
+  const ttsConnPromise = new Promise((r) => { resolveTts = r; });
+  const sonicPayloads = [];
+
+  const mockStt = await startMockWsServer((ws) => { resolveStt(ws); });
+  const mockTts = await startMockWsServer((ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      sonicPayloads.push(msg);
+      if (!msg.cancel && msg.transcript?.trim()) {
+        const mulaw = linear16ToMulaw(Buffer.alloc(320));
+        ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+      }
+    });
+    resolveTts(ws);
+  });
+
+  const media = createFakeMediaBridge();
+  const costTracker = new AiCostTracker();
+  costTracker.file = null;
+
+  const mockLlmAdapter = {
+    async streamChat(_messages, opts) {
+      opts.onTextDelta('Tudo ótimo por aqui.');
+      return { text: 'Tudo ótimo por aqui.', toolCalls: [], usage: { promptTokens: 20, completionTokens: 6 } };
+    },
+  };
+
+  const bridge = new CartesiaS2SBridge(
+    {
+      id: 'tenant-car-sanitize',
+      stsEngine: 'cartesia',
+      greetingInstructions: 'Olá! Bem-vindo à Voll.',
+      bargeinGraceSec: 0,
+      cartesiaConfig: {
+        mode: 'direct',
+        voiceId: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4',
+        ttsModel: 'sonic-3.6',
+        sttModel: 'ink-2',
+        language: 'pt',
+        apiKey: 'car-key-direct',
+      },
+    },
+    {},
+    {
+      sttWsUrl: mockStt.url,
+      ttsWsUrl: mockTts.url,
+      llmAdapter: mockLlmAdapter,
+      skipRecorder: true,
+      skipSonar: true,
+      costTracker,
+    },
+  );
+
+  try {
+    await bridge.start({ callId: 'V.4ItpAG4J9bI2lqricobtUx8qDmEheU', mediaBridge: media });
+    const [sttWs] = await Promise.all([sttConnPromise, ttsConnPromise]);
+    await new Promise((r) => setTimeout(r, 40));
+    sttWs.send(JSON.stringify({ type: 'turn.end', transcript: 'Oi' }));
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.ok(sonicPayloads.length >= 2);
+    for (const p of sonicPayloads) {
+      assert.match(String(p.context_id), /^[a-zA-Z0-9_-]+$/);
+      assert.equal(String(p.context_id).includes('.'), false);
+    }
+    assert.ok(media.chunks.length >= 2);
     await bridge.stop();
   } finally {
     await bridge.stop().catch(() => {});
