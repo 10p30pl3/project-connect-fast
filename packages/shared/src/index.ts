@@ -935,7 +935,7 @@ export const SquadAgentSchema = z.object({
   handoffHint: z.string().max(300).optional(),
 });
 
-export const STS_ENGINES = ['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia'] as const;
+export const STS_ENGINES = ['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia', 'gemini_live'] as const;
 export type StsEngine = (typeof STS_ENGINES)[number];
 export const STS_ENGINE_LABEL: Record<StsEngine, string> = {
   openai: 'OpenAI Realtime',
@@ -944,6 +944,7 @@ export const STS_ENGINE_LABEL: Record<StsEngine, string> = {
   pipeline: 'Pipeline Modular (Open Source / Custom)',
   inworld: 'Inworld STS (Realtime)',
   cartesia: 'Cartesia (Line / Sonic + Ink)',
+  gemini_live: 'Google Gemini Live (Native Audio)',
 };
 
 export const PIPELINE_LLM_PROVIDERS = ['openai', 'ollama', 'vllm', 'gemini', 'groq', 'openai_compatible'] as const;
@@ -1039,6 +1040,54 @@ export const DEFAULT_CARTESIA_CONFIG: CartesiaConfig = {
   apiVersion: '2026-08-14',
 };
 
+// ---------------------------------------------------------------------------
+// Google Gemini Live (Native Audio Speech-to-Speech Realtime)
+// ---------------------------------------------------------------------------
+export const GEMINI_LIVE_MODELS = [
+  'gemini-3.1-flash-live-preview',
+  'gemini-2.5-flash-native-audio-preview-12-2025',
+] as const;
+export type GeminiLiveModel = (typeof GEMINI_LIVE_MODELS)[number];
+
+export const GEMINI_LIVE_VOICES = [
+  'Aoede',
+  'Kore',
+  'Leda',
+  'Zephyr',
+  'Puck',
+  'Charon',
+  'Fenrir',
+  'Orus',
+] as const;
+export type GeminiLiveVoice = (typeof GEMINI_LIVE_VOICES)[number];
+
+export const GEMINI_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high'] as const;
+export type GeminiThinkingLevel = (typeof GEMINI_THINKING_LEVELS)[number];
+
+export const GeminiLiveConfigSchema = z.object({
+  model: z.enum(GEMINI_LIVE_MODELS).optional().default('gemini-3.1-flash-live-preview'),
+  voiceName: z.enum(GEMINI_LIVE_VOICES).optional().default('Aoede'),
+  temperature: z.number().min(0).max(2).optional().default(0.7),
+  thinkingLevel: z.enum(GEMINI_THINKING_LEVELS).optional().default('minimal'),
+  googleSearch: z.boolean().optional().default(false),
+  prefixPaddingMs: z.number().int().min(0).max(1000).optional().default(160),
+  silenceDurationMs: z.number().int().min(100).max(2000).optional().default(350),
+  apiKey: z.string().max(400).optional(),
+  hasApiKey: z.boolean().optional(),
+  apiKeyMasked: z.string().max(80).nullable().optional(),
+});
+export type GeminiLiveConfig = z.infer<typeof GeminiLiveConfigSchema>;
+
+export const DEFAULT_GEMINI_LIVE_CONFIG: GeminiLiveConfig = {
+  model: 'gemini-3.1-flash-live-preview',
+  voiceName: 'Aoede',
+  temperature: 0.7,
+  thinkingLevel: 'minimal',
+  googleSearch: false,
+  prefixPaddingMs: 160,
+  silenceDurationMs: 350,
+};
+
 /**
  * Agente de voz cadastrado na Conexão de voz do Voll Plan (cadastro único, fase 3 da consolidação).
  * Não carrega credenciais: chaves da OpenAI/ElevenLabs ficam no ambiente do gateway.
@@ -1053,6 +1102,7 @@ export const VoiceAgentSchema = z
     elevenlabsModel: z.string().max(80).optional(),
     inworldConfig: InworldConfigSchema.optional(),
     cartesiaConfig: CartesiaConfigSchema.optional(),
+    geminiLiveConfig: GeminiLiveConfigSchema.optional(),
     instructions: z.string().min(20, 'Descreva o roteiro do agente (mínimo de 20 caracteres)').max(20000),
     greeting: z.string().max(1000).optional(),
     firstMessageMode: z.enum(['assistant-speaks-first', 'assistant-waits-for-user']).default('assistant-speaks-first'),
@@ -1132,6 +1182,7 @@ export const VoiceAgentTenantSchema = z
     elevenlabsOptimizeLatency: z.number().int().min(0).max(4).optional(),
     inworldConfig: InworldConfigSchema.optional(),
     cartesiaConfig: CartesiaConfigSchema.optional(),
+    geminiLiveConfig: GeminiLiveConfigSchema.optional(),
     instructions: z.string().min(20),
     greetingInstructions: z.string().nullable(),
     firstMessageMode: z.enum(['assistant-speaks-first', 'assistant-waits-for-user']).optional(),

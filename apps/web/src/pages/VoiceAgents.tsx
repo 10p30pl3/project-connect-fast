@@ -30,13 +30,15 @@ export function VoiceAgentsPage() {
   const tenants = tenantsQ.data?.tenants ?? [];
   const activeCount = tenants.filter((t) => t.active !== false).length;
   const openAiCount = tenants.filter((t) => !t.stsEngine || t.stsEngine === 'openai' || t.stsEngine === 'openai_live').length;
-  const multiProviderCount = tenants.filter((t) => t.stsEngine === 'inworld' || t.stsEngine === 'cartesia' || t.stsEngine === 'elevenlabs' || t.stsEngine === 'pipeline').length;
+  const multiProviderCount = tenants.filter(
+    (t) => t.stsEngine === 'inworld' || t.stsEngine === 'cartesia' || t.stsEngine === 'gemini_live' || t.stsEngine === 'elevenlabs' || t.stsEngine === 'pipeline',
+  ).length;
 
   return (
     <div className="space-y-5">
       <PageHeader
         title={mode === 'basic' ? 'Agentes de Voz' : 'Agentes de Voz (IA)'}
-        tooltip="Crie e configure agentes conversacionais com OpenAI Realtime/Live, Inworld STS, Cartesia, ElevenLabs STS ou Pipeline Modular, incluindo voz, saudação, ramal e filtros acústicos."
+        tooltip="Crie e configure agentes conversacionais com OpenAI Realtime/Live, Google Gemini Live, Inworld STS, Cartesia, ElevenLabs STS ou Pipeline Modular, incluindo voz, saudação, ramal e filtros acústicos."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <SetupIndicator />
@@ -70,7 +72,7 @@ export function VoiceAgentsPage() {
         <Stat label="Agentes Configurados" value={tenants.length} />
         <Stat label="Agentes Ativos" value={activeCount} tone={activeCount > 0 ? 'good' : undefined} />
         <Stat label="OpenAI Realtime / Live" value={openAiCount} />
-        <Stat label="Inworld / Cartesia / Outros" value={multiProviderCount} />
+        <Stat label="Inworld / Cartesia / Google / Outros" value={multiProviderCount} />
       </div>
 
       <TenantsTab

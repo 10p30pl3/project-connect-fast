@@ -165,6 +165,15 @@ function redactTenant(t) {
     copy.llmApiKeyMasked = copy.llmApiKeyMasked || llm.masked;
     cartesiaConfig = copy;
   }
+  let geminiLiveConfig = t.geminiLiveConfig || null;
+  if (geminiLiveConfig && typeof geminiLiveConfig === 'object') {
+    const copy = { ...geminiLiveConfig };
+    const { hasKey, masked } = tailMask(copy.apiKey);
+    delete copy.apiKey;
+    copy.hasApiKey = Boolean(copy.hasApiKey || hasKey);
+    copy.apiKeyMasked = copy.apiKeyMasked || masked;
+    geminiLiveConfig = copy;
+  }
   return {
     ...t,
     openaiApiKey: mask(t.openaiApiKey),
@@ -172,6 +181,7 @@ function redactTenant(t) {
     ...(pipelineConfig ? { pipelineConfig } : {}),
     ...(inworldConfig ? { inworldConfig } : {}),
     ...(cartesiaConfig ? { cartesiaConfig } : {}),
+    ...(geminiLiveConfig ? { geminiLiveConfig } : {}),
   };
 }
 

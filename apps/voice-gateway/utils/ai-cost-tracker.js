@@ -153,6 +153,32 @@ class AiCostTracker {
       };
     }
 
+    if (provider === 'gemini' || (model && String(model).startsWith('gemini-'))) {
+      const durationSec = Number(usage.durationSec || usage.audioDurationSec || 0);
+      const inTokens = Number(usage.input_tokens ?? usage.promptTokens ?? Math.round(durationSec * 25));
+      const outTokens = Number(usage.output_tokens ?? usage.completionTokens ?? Math.round(durationSec * 25));
+      const costIn = (inTokens * 3.00) / 1_000_000;
+      const costOut = (outTokens * 12.00) / 1_000_000;
+      const costUsd = Number((costIn + costOut).toFixed(5));
+
+      return {
+        costUsd,
+        details: {
+          model: model || 'gemini-3.1-flash-live-preview',
+          durationSec: Math.round(durationSec),
+          totalTokens: usage.total_tokens || inTokens + outTokens,
+          audioInputTokens: inTokens,
+          audioOutputTokens: outTokens,
+          textInputTokens: 0,
+          textOutputTokens: 0,
+          costAudioIn: Number(costIn.toFixed(5)),
+          costAudioOut: Number(costOut.toFixed(5)),
+          costTextIn: 0,
+          costTextOut: 0
+        }
+      };
+    }
+
     const pricing = PRICING_PER_1M[model] || PRICING_PER_1M['gpt-realtime-2.1-mini'];
 
     const inDetails = usage.input_token_details || {};

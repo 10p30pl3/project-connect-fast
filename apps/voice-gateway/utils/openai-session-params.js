@@ -1,9 +1,10 @@
 'use strict';
 
-const VALID_ENGINES = new Set(['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia']);
+const VALID_ENGINES = new Set(['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia', 'gemini_live']);
 
 function normalizeStsEngine(raw, fallback = 'openai') {
   const val = String(raw || '').trim().toLowerCase();
+  if (val === 'gemini' || val === 'google') return 'gemini_live';
   if (VALID_ENGINES.has(val)) return val;
   return VALID_ENGINES.has(fallback) ? fallback : 'openai';
 }
@@ -186,9 +187,78 @@ function buildInworldSessionUpdate(tenant = {}, opts = {}) {
   };
 }
 
+/**
+ * Monta o payload inicial `setup` (`BidiGenerateContentSetup`) para o Google Gemini Live Native Audio
+ * (`gemini-3.1-flash-live-preview` / `gemini-2.5-flash-native-audio-preview-12-2025`).
+ */
+function buildGeminiLiveSetup(tenant = {}, opts = {}) {
+  const cfg = tenant?.geminiLiveConfig && typeof tenant.geminiLiveConfig === 'object' ? tenant.geminiLiveConfig : {};
+  const allowedModels = new Set([
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ]);
+  const rawModel = String(cfg.model || 'gemini-3.1-flash-live-preview').trim();
+  const baseModel = allowedModels.has(rawModel) ? rawModel : 'gemini-3.1-flash-live-preview';
+  const model = baseModel.startsWith('models/') ? baseModel : `models/${baseModel}`;
+  const voiceName = String(cfg.voiceName || tenant.voice || 'Aoede').trim() || 'Aoede';
+  const temperature = clampNumber(cfg.temperature ?? 0.7, 0, 2, 0.7);
+  const thinkingLevel = String(cfg.thinkingLevel || 'minimal').trim().toLowerCase();
+  const prefixPaddingMs = Math.round(clampNumber(cfg.prefixPaddingMs ?? tenant.prefixPaddingMs, 0, 1000, 160));
+  const silenceDurationMs = Math.round(clampNumber(cfg.silenceDurationMs ?? tenant.silenceDurationMs, 100, 2000, 350));
+  const instructions = String(
+    tenant.instructions || opts.defaultInstructions || 'Você é um assistente de voz cordial e objetivo em português do Brasil.',
+  ).trim();
+
+  const generationConfig = {
+    responseModalities: ['AUDIO'],
+    temperature,
+    speechConfig: {
+      voiceConfig: {
+        prebuiltVoiceConfig: {
+          voiceName,
+        },
+      },
+    },
+  };
+
+  if (['low', 'medium', 'high'].includes(thinkingLevel)) {
+    generationConfig.thinkingConfig = { thinkingLevel };
+  }
+
+  const setup = {
+    model,
+    generationConfig,
+    systemInstruction: {
+      parts: [{ text: instructions }],
+    },
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        prefixPaddingMs,
+        silenceDurationMs,
+      },
+    },
+  };
+
+  const tools = [];
+  if (Array.isArray(opts.tools) && opts.tools.length > 0) {
+    tools.push({ functionDeclarations: opts.tools });
+  }
+  if (cfg.googleSearch) {
+    tools.push({ googleSearch: {} });
+  }
+  if (tools.length > 0) {
+    setup.tools = tools;
+  }
+
+  return { setup };
+}
+
 module.exports = {
   VALID_ENGINES,
   normalizeStsEngine,
   buildOpenAiSessionUpdate,
-  buildInworldSessionUpdate
+  buildInworldSessionUpdate,
+  buildGeminiLiveSetup
 };

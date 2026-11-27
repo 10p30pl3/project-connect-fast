@@ -25,7 +25,8 @@
         "elevenlabs",
         "pipeline",
         "inworld",
-        "cartesia"
+        "cartesia",
+        "gemini_live"
       ]
     },
     "openaiModel": {
@@ -348,6 +349,84 @@
           "type": "string",
           "maxLength": 20,
           "default": "2026-08-14"
+        },
+        "apiKey": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "hasApiKey": {
+          "type": "boolean"
+        },
+        "apiKeyMasked": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "geminiLiveConfig": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "enum": [
+            "gemini-3.1-flash-live-preview",
+            "gemini-2.5-flash-native-audio-preview-12-2025"
+          ],
+          "default": "gemini-3.1-flash-live-preview"
+        },
+        "voiceName": {
+          "type": "string",
+          "enum": [
+            "Aoede",
+            "Kore",
+            "Leda",
+            "Zephyr",
+            "Puck",
+            "Charon",
+            "Fenrir",
+            "Orus"
+          ],
+          "default": "Aoede"
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 0.7
+        },
+        "thinkingLevel": {
+          "type": "string",
+          "enum": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "minimal"
+        },
+        "googleSearch": {
+          "type": "boolean",
+          "default": false
+        },
+        "prefixPaddingMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 160
+        },
+        "silenceDurationMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000,
+          "default": 350
         },
         "apiKey": {
           "type": "string",

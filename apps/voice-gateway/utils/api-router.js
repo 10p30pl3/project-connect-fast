@@ -2072,7 +2072,127 @@ function createApiRouter({ activeBridges, tenantManager, fsPool, whisperPool, me
           return true;
         }
 
-        sendJson(res, 400, { ok: false, errorCode: 'unsupported_engine', message: 'Informe stsEngine "inworld" ou "cartesia".' });
+        if (engine === 'gemini_live') {
+          const cfg = {
+            ...tenantManager.getDefaultGeminiLiveConfig(),
+            ...(tenant?.geminiLiveConfig || {}),
+            ...(body?.geminiLiveConfig || {}),
+          };
+          const incomingKey = body?.geminiLiveConfig?.apiKey;
+          const apiKey = !isMasked(incomingKey)
+            ? String(incomingKey).trim()
+            : (tenant?.geminiLiveConfig?.apiKey || aiProviderManager.getRaw('gemini')?.apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+
+          if (!apiKey) {
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'gemini_live',
+              latencyMs: Date.now() - started,
+              errorCode: 'auth_failed',
+              checks: {
+                auth: { ok: false, details: 'Credencial Google Gemini não configurada no agente nem em GEMINI_API_KEY.' },
+              },
+            });
+            return true;
+          }
+
+          const modelName = String(cfg.model || 'gemini-3.1-flash-live-preview').trim();
+          const fullModel = modelName.startsWith('models/') ? modelName : `models/${modelName}`;
+          const probeResult = await new Promise((resolve) => {
+            let settled = false;
+            const finish = (result) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve(result);
+            };
+            let ws;
+            const timer = setTimeout(() => {
+              try { ws?.terminate(); } catch {}
+              finish({ ok: false, errorCode: 'upstream_error', details: 'Timeout ao conectar na Gemini Live API (6s).' });
+            }, 6000);
+            try {
+              const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
+              ws = new WebSocket(url);
+              ws.on('open', () => {
+                ws.send(JSON.stringify({
+                  setup: {
+                    model: fullModel,
+                    generationConfig: { responseModalities: ['AUDIO'] },
+                  },
+                }));
+              });
+              ws.on('message', (raw) => {
+                try {
+                  const msg = JSON.parse(raw.toString('utf8'));
+                  if (msg.setupComplete !== undefined) {
+                    try { ws.close(); } catch {}
+                    finish({ ok: true });
+                  } else if (msg.error) {
+                    try { ws.close(); } catch {}
+                    const code = Number(msg.error?.code || 400);
+                    finish({
+                      ok: false,
+                      errorCode: code === 401 || code === 403 ? 'auth_failed' : 'upstream_error',
+                      details: String(msg.error?.message || JSON.stringify(msg.error)).slice(0, 180),
+                    });
+                  }
+                } catch {}
+              });
+              ws.on('unexpected-response', (_req, upRes) => {
+                const statusCode = upRes?.statusCode || 502;
+                try { ws.terminate(); } catch {}
+                finish({
+                  ok: false,
+                  errorCode: statusCode === 400 || statusCode === 401 || statusCode === 403 ? 'auth_failed' : 'upstream_error',
+                  details: `Falha na Gemini Live API (HTTP ${statusCode}).`,
+                });
+              });
+              ws.on('close', (code, reason) => {
+                if (!settled) {
+                  const r = reason ? reason.toString('utf8') : '';
+                  finish({
+                    ok: false,
+                    errorCode: code === 1008 || /api key|auth|permission/i.test(r) ? 'auth_failed' : 'upstream_error',
+                    details: r.slice(0, 180) || `Conexão encerrada pela Gemini Live (WS ${code}).`,
+                  });
+                }
+              });
+              ws.on('error', (wsErr) => {
+                try { ws.terminate(); } catch {}
+                finish({ ok: false, errorCode: 'upstream_error', details: String(wsErr?.message || wsErr).slice(0, 180) });
+              });
+            } catch (initErr) {
+              finish({ ok: false, errorCode: 'upstream_error', details: String(initErr?.message || initErr).slice(0, 180) });
+            }
+          });
+
+          const latencyMs = Date.now() - started;
+          if (!probeResult.ok) {
+            sendJson(res, 200, {
+              ok: false,
+              stsEngine: 'gemini_live',
+              latencyMs,
+              errorCode: probeResult.errorCode,
+              checks: {
+                auth: { ok: false, details: probeResult.details },
+              },
+            });
+            return true;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            stsEngine: 'gemini_live',
+            latencyMs,
+            checks: {
+              auth: { ok: true, latencyMs, details: 'Google Gemini Live BidiGenerateContent acessível' },
+              realtime: { ok: true, latencyMs, details: `Modelo ${modelName} · Voz ${cfg.voiceName || 'Aoede'}` },
+            },
+          });
+          return true;
+        }
+
+        sendJson(res, 400, { ok: false, errorCode: 'unsupported_engine', message: 'Informe stsEngine "inworld", "cartesia" ou "gemini_live".' });
       } catch (err) {
         const isTimeout = err?.name === 'TimeoutError' || String(err?.message || '').toLowerCase().includes('timeout');
         sendJson(res, 200, {
@@ -2178,7 +2298,109 @@ function createApiRouter({ activeBridges, tenantManager, fsPool, whisperPool, me
           return true;
         }
 
-        sendJson(res, 400, { error: 'Prévia via gateway disponível apenas para engine "inworld" ou "cartesia".' });
+        if (engine === 'gemini_live') {
+          const apiKey = !isMasked(body?.apiKey)
+            ? String(body.apiKey).trim()
+            : (tenant?.geminiLiveConfig?.apiKey || aiProviderManager.getRaw('gemini')?.apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+          if (!apiKey) {
+            sendJson(res, 503, { error: 'GEMINI_API_KEY não configurada no servidor ou no agente.' });
+            return true;
+          }
+          const voiceName = String(body?.voice || tenant?.geminiLiveConfig?.voiceName || 'Aoede').trim() || 'Aoede';
+          const rawModel = String(body?.model || tenant?.geminiLiveConfig?.model || 'gemini-3.1-flash-live-preview').trim();
+          const fullModel = rawModel.startsWith('models/') ? rawModel : `models/${rawModel}`;
+
+          const pcm24k = await new Promise((resolve, reject) => {
+            const chunks = [];
+            let settled = false;
+            const finish = (err, buf) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              try { ws?.close(); } catch {}
+              if (err) reject(err);
+              else resolve(buf);
+            };
+            let ws;
+            const timer = setTimeout(() => {
+              if (chunks.length > 0) finish(null, Buffer.concat(chunks));
+              else finish(new Error('Timeout ao gerar prévia de voz no Gemini Live (8s).'));
+            }, 8000);
+            try {
+              const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
+              ws = new WebSocket(url);
+              ws.on('open', () => {
+                ws.send(JSON.stringify({
+                  setup: {
+                    model: fullModel,
+                    generationConfig: {
+                      responseModalities: ['AUDIO'],
+                      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+                    },
+                    systemInstruction: {
+                      parts: [{ text: 'Leia exatamente o texto enviado em português do Brasil, sem adicionar comentários.' }],
+                    },
+                  },
+                }));
+              });
+              ws.on('message', (raw) => {
+                try {
+                  const msg = JSON.parse(raw.toString('utf8'));
+                  if (msg.setupComplete !== undefined) {
+                    ws.send(JSON.stringify({ realtimeInput: { text } }));
+                    return;
+                  }
+                  const parts = msg.serverContent?.modelTurn?.parts;
+                  if (Array.isArray(parts)) {
+                    for (const part of parts) {
+                      if (part?.inlineData?.data && String(part.inlineData.mimeType || '').startsWith('audio/pcm')) {
+                        chunks.push(Buffer.from(part.inlineData.data, 'base64'));
+                      }
+                    }
+                  }
+                  if (msg.serverContent?.turnComplete && chunks.length > 0) {
+                    finish(null, Buffer.concat(chunks));
+                  }
+                  if (msg.error) {
+                    finish(new Error(String(msg.error?.message || JSON.stringify(msg.error)).slice(0, 180)));
+                  }
+                } catch {}
+              });
+              ws.on('unexpected-response', (_req, upRes) => {
+                finish(new Error(`Gemini Live HTTP ${upRes?.statusCode || 502}`));
+              });
+              ws.on('error', (err) => finish(err));
+              ws.on('close', (code) => {
+                if (!settled) {
+                  if (chunks.length > 0) finish(null, Buffer.concat(chunks));
+                  else finish(new Error(`Gemini Live desconectado (${code}) sem áudio.`));
+                }
+              });
+            } catch (err) {
+              finish(err);
+            }
+          });
+
+          const header = Buffer.alloc(44);
+          header.write('RIFF', 0);
+          header.writeUInt32LE(36 + pcm24k.length, 4);
+          header.write('WAVE', 8);
+          header.write('fmt ', 12);
+          header.writeUInt32LE(16, 16);
+          header.writeUInt16LE(1, 20);
+          header.writeUInt16LE(1, 22);
+          header.writeUInt32LE(24000, 24);
+          header.writeUInt32LE(48000, 28);
+          header.writeUInt16LE(2, 32);
+          header.writeUInt16LE(16, 34);
+          header.write('data', 36);
+          header.writeUInt32LE(pcm24k.length, 40);
+          const wav = Buffer.concat([header, pcm24k]);
+          sendJson(res, 200, { ok: true, contentType: 'audio/wav', audioBase64: wav.toString('base64') });
+          return true;
+        }
+
+        sendJson(res, 400, { error: 'Prévia via gateway disponível apenas para engine "inworld", "cartesia" ou "gemini_live".' });
       } catch (err) {
         sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
       }

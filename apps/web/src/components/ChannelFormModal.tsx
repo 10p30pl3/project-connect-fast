@@ -414,7 +414,9 @@ export function ChannelFormModal({ open, connection, isSuper, tenants, onClose }
                             ? '· Inworld STS'
                             : t.stsEngine === 'cartesia'
                               ? '· Cartesia'
-                              : t.stsEngine === 'elevenlabs'
+                              : t.stsEngine === 'gemini_live'
+                                ? '· Google Gemini Live'
+                                : t.stsEngine === 'elevenlabs'
                                 ? '· ElevenLabs STS'
                                 : ''}{' '}
                         {t.voice ? `(${t.voice})` : ''}

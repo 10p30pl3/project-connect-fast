@@ -54,6 +54,12 @@ export function toTenant(conn: { id: string; workspace_id: string; active: boole
         return rest;
       })()
     : undefined;
+  const safeGeminiLive = agent.geminiLiveConfig
+    ? (() => {
+        const { apiKey: _k, ...rest } = agent.geminiLiveConfig;
+        return rest;
+      })()
+    : undefined;
   return VoiceAgentTenantSchema.parse({
     id: conn.id,
     name: agent.name,
@@ -66,6 +72,7 @@ export function toTenant(conn: { id: string; workspace_id: string; active: boole
     elevenlabsModel: agent.elevenlabsModel,
     ...(safeInworld ? { inworldConfig: safeInworld } : {}),
     ...(safeCartesia ? { cartesiaConfig: safeCartesia } : {}),
+    ...(safeGeminiLive ? { geminiLiveConfig: safeGeminiLive } : {}),
     instructions: agent.instructions,
     greetingInstructions: agent.greeting ?? null,
     firstMessageMode: agent.firstMessageMode,

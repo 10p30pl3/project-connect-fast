@@ -108,6 +108,7 @@ export function ChannelsPage() {
           stsEngine?: string;
           inworldConfig?: { voiceId?: string; ttsModel?: string } | null;
           cartesiaConfig?: { mode?: string; agentId?: string | null; voiceId?: string; ttsModel?: string } | null;
+          geminiLiveConfig?: { model?: string; voiceName?: string } | null;
         }[];
       }>('/telephony/tenants'),
     retry: false,
@@ -272,6 +273,14 @@ export function ChannelsPage() {
                                   ? `Line ID: ${linkedTenant.cartesiaConfig.agentId || '--'}`
                                   : `TTS: ${linkedTenant.cartesiaConfig?.ttsModel || 'sonic-3.6'}`}
                               </Badge>
+                            </>
+                          );
+                        }
+                        if (linkedTenant.stsEngine === 'gemini_live') {
+                          return (
+                            <>
+                              <Badge tone="green">Google Gemini Live</Badge>
+                              <Badge tone="brand">Voz: {linkedTenant.geminiLiveConfig?.voiceName || linkedTenant.voice || 'Aoede'}</Badge>
                             </>
                           );
                         }

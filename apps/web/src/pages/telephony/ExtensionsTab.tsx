@@ -168,7 +168,9 @@ export function ExtensionsTab({ onDialExtension }: { onDialExtension?: () => voi
                               ? 'Inworld STS'
                               : t.stsEngine === 'cartesia'
                                 ? 'Cartesia'
-                                : 'OpenAI Realtime'}{' '}
+                                : t.stsEngine === 'gemini_live'
+                                  ? 'Google Gemini Live'
+                                  : 'OpenAI Realtime'}{' '}
                       ·{' '}
                       {t.stsEngine === 'elevenlabs'
                         ? t.elevenlabsVoiceId || 'Rachel'
@@ -176,9 +178,11 @@ export function ExtensionsTab({ onDialExtension }: { onDialExtension?: () => voi
                           ? t.inworldConfig?.voiceId || 'Clive'
                           : t.stsEngine === 'cartesia'
                             ? (t.cartesiaConfig?.mode === 'agent' ? (t.cartesiaConfig.agentId || 'Line Agent') : (t.cartesiaConfig?.voiceId || 'Sonic'))
-                            : t.stsEngine === 'pipeline'
-                              ? t.pipelineConfig?.tts?.voiceId || 'pf_dora'
-                              : t.voice || 'marin'}
+                            : t.stsEngine === 'gemini_live'
+                              ? t.geminiLiveConfig?.voiceName || 'Aoede'
+                              : t.stsEngine === 'pipeline'
+                                ? t.pipelineConfig?.tts?.voiceId || 'pf_dora'
+                                : t.voice || 'marin'}
                     </div>
                   </div>
                 </div>

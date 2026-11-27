@@ -81,7 +81,20 @@ export type RecordingItem = {
   transcriptFile?: string | null;
 };
 
-export type StsEngine = 'openai' | 'openai_live' | 'elevenlabs' | 'pipeline' | 'inworld' | 'cartesia';
+export type StsEngine = 'openai' | 'openai_live' | 'elevenlabs' | 'pipeline' | 'inworld' | 'cartesia' | 'gemini_live';
+
+export type GeminiLiveConfigUi = {
+  model: 'gemini-3.1-flash-live-preview' | 'gemini-2.5-flash-native-audio-preview-12-2025';
+  voiceName: 'Aoede' | 'Kore' | 'Leda' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir' | 'Orus';
+  temperature: number;
+  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
+  googleSearch: boolean;
+  prefixPaddingMs: number;
+  silenceDurationMs: number;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  apiKeyMasked?: string | null;
+};
 
 export type InworldConfigUi = {
   model: string;
@@ -128,6 +141,7 @@ export type TenantConfig = {
   pipelineConfig?: VoicePipelineConfig | null;
   inworldConfig?: InworldConfigUi | null;
   cartesiaConfig?: CartesiaConfigUi | null;
+  geminiLiveConfig?: GeminiLiveConfigUi | null;
   openaiPromptId?: string | null;
   voice?: string;
   openaiModel?: string;

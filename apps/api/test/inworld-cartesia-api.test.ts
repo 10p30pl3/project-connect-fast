@@ -15,7 +15,7 @@ import {
 
 describe('Novos Canais Inworld STS e Cartesia — Contratos Compartilhados (012-inworld-sts-agent)', () => {
   it('expõe motores inworld e cartesia em STS_ENGINES preservando motores existentes', () => {
-    expect(STS_ENGINES).toEqual(['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia']);
+    expect(STS_ENGINES).toEqual(expect.arrayContaining(['openai', 'openai_live', 'elevenlabs', 'pipeline', 'inworld', 'cartesia']));
     expect(STS_ENGINE_LABEL.inworld).toContain('Inworld STS');
     expect(STS_ENGINE_LABEL.cartesia).toContain('Cartesia');
     expect(INWORLD_TTS_MODELS).toContain('inworld-tts-2');

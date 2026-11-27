@@ -136,12 +136,13 @@ export async function syncBillingLedger(force = false, anchorWorkspaceId?: strin
 
   // 1. Sincronizar chamadas do gateway de voz (PSTN + AMD) e extrato de IA STS
   try {
-    const [histRaw, stmtOpenAi, stmtEleven, stmtInworld, stmtCartesia] = await Promise.all([
+    const [histRaw, stmtOpenAi, stmtEleven, stmtInworld, stmtCartesia, stmtGemini] = await Promise.all([
       proxyJson(masterWsId, '/v1/calls/history?limit=400').catch(() => ({ history: [] })),
       proxyJson(masterWsId, '/v1/ai-costs/statement?provider=openai&limit=400').catch(() => ({ statement: [] })),
       proxyJson(masterWsId, '/v1/ai-costs/statement?provider=elevenlabs&limit=400').catch(() => ({ statement: [] })),
       proxyJson(masterWsId, '/v1/ai-costs/statement?provider=inworld&limit=400').catch(() => ({ statement: [] })),
       proxyJson(masterWsId, '/v1/ai-costs/statement?provider=cartesia&limit=400').catch(() => ({ statement: [] })),
+      proxyJson(masterWsId, '/v1/ai-costs/statement?provider=gemini&limit=400').catch(() => ({ statement: [] })),
     ]);
 
     const history = Array.isArray(histRaw?.history) ? histRaw.history : [];
@@ -218,6 +219,7 @@ export async function syncBillingLedger(force = false, anchorWorkspaceId?: strin
       ...(Array.isArray(stmtEleven?.statement) ? stmtEleven.statement.map((s: any) => ({ ...s, _prov: 'elevenlabs' })) : []),
       ...(Array.isArray(stmtInworld?.statement) ? stmtInworld.statement.map((s: any) => ({ ...s, _prov: 'inworld' })) : []),
       ...(Array.isArray(stmtCartesia?.statement) ? stmtCartesia.statement.map((s: any) => ({ ...s, _prov: 'cartesia' })) : []),
+      ...(Array.isArray(stmtGemini?.statement) ? stmtGemini.statement.map((s: any) => ({ ...s, _prov: 'gemini' })) : []),
     ];
 
     for (let idx = 0; idx < statements.length; idx += 1) {

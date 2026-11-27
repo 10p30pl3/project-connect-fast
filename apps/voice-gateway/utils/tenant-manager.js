@@ -36,6 +36,19 @@ function getDefaultCartesiaConfig() {
   };
 }
 
+function getDefaultGeminiLiveConfig() {
+  return {
+    model: 'gemini-3.1-flash-live-preview',
+    voiceName: 'Aoede',
+    temperature: 0.7,
+    thinkingLevel: 'minimal',
+    googleSearch: false,
+    prefixPaddingMs: 160,
+    silenceDurationMs: 350,
+    apiKey: ''
+  };
+}
+
 function getDefaultPipelineConfig() {
   return {
     stt: {
@@ -217,6 +230,35 @@ function mergeCartesiaConfig(incoming, existing) {
   return next;
 }
 
+function mergeGeminiLiveConfig(incoming, existing) {
+  const def = getDefaultGeminiLiveConfig();
+  const base = existing && typeof existing === 'object' ? existing : def;
+  const inc = incoming && typeof incoming === 'object' ? incoming : {};
+  const next = { ...def, ...base, ...inc };
+  if (inc.apiKey === undefined || isMaskedSecret(inc.apiKey)) {
+    next.apiKey = base.apiKey || '';
+  } else {
+    next.apiKey = String(inc.apiKey).trim();
+  }
+  delete next.hasApiKey;
+  delete next.apiKeyMasked;
+  const allowedModels = new Set([
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-native-audio-preview-12-2025'
+  ]);
+  next.model = allowedModels.has(next.model) ? next.model : def.model;
+  const allowedVoices = new Set(['Aoede', 'Kore', 'Leda', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Orus']);
+  next.voiceName = allowedVoices.has(next.voiceName) ? next.voiceName : def.voiceName;
+  next.temperature = clampPipelineNum(next.temperature, 0, 2, def.temperature);
+  next.thinkingLevel = ['minimal', 'low', 'medium', 'high'].includes(next.thinkingLevel)
+    ? next.thinkingLevel
+    : def.thinkingLevel;
+  next.googleSearch = inc.googleSearch !== undefined ? Boolean(inc.googleSearch) : Boolean(base.googleSearch);
+  next.prefixPaddingMs = Math.round(clampPipelineNum(next.prefixPaddingMs, 0, 1000, def.prefixPaddingMs));
+  next.silenceDurationMs = Math.round(clampPipelineNum(next.silenceDurationMs, 100, 2000, def.silenceDurationMs));
+  return next;
+}
+
 function sanitizeInworldConfigForDto(ic) {
   if (!ic || typeof ic !== 'object') return null;
   const merged = mergeInworldConfig(ic, null);
@@ -238,6 +280,17 @@ function sanitizeCartesiaConfigForDto(cc) {
     apiKeyMasked: maskSecretTail(apiKey),
     hasLlmApiKey: Boolean(llmApiKey),
     llmApiKeyMasked: maskSecretTail(llmApiKey)
+  };
+}
+
+function sanitizeGeminiLiveConfigForDto(gc) {
+  if (!gc || typeof gc !== 'object') return null;
+  const merged = mergeGeminiLiveConfig(gc, null);
+  const { apiKey, ...rest } = merged;
+  return {
+    ...rest,
+    hasApiKey: Boolean(apiKey),
+    apiKeyMasked: maskSecretTail(apiKey)
   };
 }
 
@@ -498,12 +551,20 @@ class TenantManager {
     return getDefaultCartesiaConfig();
   }
 
+  getDefaultGeminiLiveConfig() {
+    return getDefaultGeminiLiveConfig();
+  }
+
   sanitizeInworldConfigForDto(ic) {
     return sanitizeInworldConfigForDto(ic);
   }
 
   sanitizeCartesiaConfigForDto(cc) {
     return sanitizeCartesiaConfigForDto(cc);
+  }
+
+  sanitizeGeminiLiveConfigForDto(gc) {
+    return sanitizeGeminiLiveConfigForDto(gc);
   }
 
   load() {
@@ -551,6 +612,9 @@ class TenantManager {
                 cartesiaConfig: item.cartesiaConfig
                   ? mergeCartesiaConfig(item.cartesiaConfig, null)
                   : (item.stsEngine === 'cartesia' ? getDefaultCartesiaConfig() : null),
+                geminiLiveConfig: item.geminiLiveConfig
+                  ? mergeGeminiLiveConfig(item.geminiLiveConfig, null)
+                  : (item.stsEngine === 'gemini_live' ? getDefaultGeminiLiveConfig() : null),
                 active: item.active !== false
               });
             }
@@ -690,6 +754,7 @@ class TenantManager {
         ...(t.pipelineConfig ? { pipelineConfig: sanitizePipelineConfigForDto(t.pipelineConfig) } : {}),
         ...(t.inworldConfig ? { inworldConfig: sanitizeInworldConfigForDto(t.inworldConfig) } : {}),
         ...(t.cartesiaConfig ? { cartesiaConfig: sanitizeCartesiaConfigForDto(t.cartesiaConfig) } : {}),
+        ...(t.geminiLiveConfig ? { geminiLiveConfig: sanitizeGeminiLiveConfigForDto(t.geminiLiveConfig) } : {}),
         activeCalls: this.activeCallsPerTenant.get(id) || 0
       });
     }
@@ -770,6 +835,10 @@ class TenantManager {
         data.cartesiaConfig !== undefined || normalizeStsEngine(sanitizedData.stsEngine ?? existing.stsEngine, defaultTenant.stsEngine) === 'cartesia'
           ? mergeCartesiaConfig(data.cartesiaConfig, existing.cartesiaConfig)
           : (existing.cartesiaConfig || null),
+      geminiLiveConfig:
+        data.geminiLiveConfig !== undefined || normalizeStsEngine(sanitizedData.stsEngine ?? existing.stsEngine, defaultTenant.stsEngine) === 'gemini_live'
+          ? mergeGeminiLiveConfig(data.geminiLiveConfig, existing.geminiLiveConfig)
+          : (existing.geminiLiveConfig || null),
       active: data.active !== undefined ? Boolean(data.active) : existing.active !== false
     };
     this.tenants.set(data.id, merged);

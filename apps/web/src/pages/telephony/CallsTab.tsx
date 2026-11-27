@@ -514,7 +514,9 @@ export function CallsTab({
                             ? 'Inworld STS'
                             : c.stsEngine === 'cartesia'
                               ? 'Cartesia'
-                              : c.stsEngine === 'pipeline'
+                              : c.stsEngine === 'gemini_live'
+                                ? 'Google Gemini Live'
+                                : c.stsEngine === 'pipeline'
                                 ? 'Pipeline Modular'
                                 : c.stsEngine === 'elevenlabs'
                                   ? 'ElevenLabs STS'
@@ -1021,7 +1023,9 @@ export function CallsTab({
                             ? 'Inworld STS'
                             : t.stsEngine === 'cartesia'
                               ? 'Cartesia'
-                              : 'OpenAI Realtime'}
+                              : t.stsEngine === 'gemini_live'
+                                ? 'Google Gemini Live'
+                                : 'OpenAI Realtime'}
                     )
                   </option>
                 ))}

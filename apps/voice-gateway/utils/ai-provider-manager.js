@@ -101,6 +101,23 @@ const DEFAULT_AI_PROVIDERS = [
     apiKey: '',
     audioCodec: 'g711_ulaw',
     pricingDescription: 'Cartesia Line / Sonic-3.6 + Ink-2 (<90ms TTFA)'
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini Live (Native Audio)',
+    icon: '✨',
+    type: 'realtime_speech',
+    active: false,
+    defaultModel: 'gemini-3.1-flash-live-preview',
+    models: [
+      'gemini-3.1-flash-live-preview',
+      'gemini-2.5-flash-native-audio-preview-12-2025'
+    ],
+    defaultVoice: 'Aoede',
+    voices: ['Aoede', 'Kore', 'Leda', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Orus'],
+    apiKey: '',
+    audioCodec: 'pcm24k',
+    pricingDescription: 'Gemini 3.1 Flash Live Native Audio (Audio In: ~$3/M | Audio Out: ~$12/M)'
   }
 ];
 

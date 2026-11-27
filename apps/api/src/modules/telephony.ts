@@ -1434,6 +1434,7 @@ export async function telephonyRoutes(app: FastifyInstance) {
       stsEngine?: string;
       inworldConfig?: Record<string, any>;
       cartesiaConfig?: Record<string, any>;
+      geminiLiveConfig?: Record<string, any>;
     };
     return proxyJson(actor(req).workspaceId, '/v1/tenants/provider-health', jsonInit('POST', body));
   });
@@ -1454,6 +1455,7 @@ function redactTenantAuditPayload(body: Record<string, any> | undefined | null) 
     elevenlabsApiKey: undefined,
     inworldConfig: stripObjKey(b.inworldConfig, 'apiKey'),
     cartesiaConfig: stripObjKey(b.cartesiaConfig, 'apiKey', 'llmApiKey'),
+    geminiLiveConfig: stripObjKey(b.geminiLiveConfig, 'apiKey'),
     pipelineConfig: b.pipelineConfig
       ? {
           ...b.pipelineConfig,
@@ -2214,7 +2216,7 @@ function redactTenantAuditPayload(body: Record<string, any> | undefined | null) 
           .send(buf);
       }
 
-      if (engine === 'inworld' || engine === 'cartesia') {
+      if (engine === 'inworld' || engine === 'cartesia' || engine === 'gemini_live') {
         const wsId = actor(req).workspaceId;
         try {
           const gwPreview = await proxyJson(wsId, '/v1/tenants/voice-preview', jsonInit('POST', req.body ?? {}));
@@ -2226,6 +2228,9 @@ function redactTenantAuditPayload(body: Record<string, any> | undefined | null) 
               .send(buf);
           }
         } catch {
+          if (engine === 'gemini_live') {
+            return reply.code(503).send({ error: 'Falha ao gerar prévia Gemini Live no gateway (verifique GEMINI_API_KEY).' });
+          }
           // Fallback direto abaixo se o gateway estiver offline e a chave vier no request/env da API
         }
 

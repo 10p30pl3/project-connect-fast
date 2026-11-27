@@ -45,6 +45,7 @@ const ElevenLabsS2SBridge = require('./media/elevenlabs-s2s-bridge');
 const { ModularPipelineBridge } = require('./media/pipeline/modular-pipeline-bridge');
 const InworldS2SBridge = require('./media/inworld-s2s-bridge');
 const CartesiaS2SBridge = require('./media/cartesia-s2s-bridge');
+const GeminiLiveBridge = require('./media/gemini-live-bridge');
 const { sendVollPlanWebhook } = require('./utils/voll-webhook');
 const { buildConnectorEvent } = require('./utils/voll-contract');
 const { buildOpenAiSessionUpdate, normalizeStsEngine } = require('./utils/openai-session-params');
@@ -67,6 +68,10 @@ function formatStsEngineLogDetails(tenant = {}, engine = 'openai') {
       ? `Line Agent ID: ${cc.agentId || '--'}`
       : `STT: ${cc.sttModel || 'ink-2'} | TTS: ${cc.ttsModel || 'sonic-3.6'} | Voz: ${cc.voiceId || '--'}`;
   }
+  if (engine === 'gemini_live') {
+    const gc = tenant.geminiLiveConfig || {};
+    return `Modelo: ${gc.model || 'gemini-3.1-flash-live-preview'} | Voz: ${gc.voiceName || 'Aoede'}`;
+  }
   return `Modelo: ${tenant.openaiModel || 'gpt-realtime-2.1-mini'} | Voz: ${tenant.voice || 'marin'}`;
 }
 
@@ -83,6 +88,9 @@ function createAiBridge(tenant, sipHeaders) {
   }
   if (engine === 'cartesia') {
     return new CartesiaS2SBridge(tenant, sipHeaders, { callHistoryManager });
+  }
+  if (engine === 'gemini_live') {
+    return new GeminiLiveBridge(tenant, sipHeaders, { callHistoryManager });
   }
   return new OpenAIS2SBridge(tenant, sipHeaders);
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   DEFAULT_CARTESIA_CONFIG,
+  DEFAULT_GEMINI_LIVE_CONFIG,
   DEFAULT_INWORLD_CONFIG,
   DEFAULT_MODULAR_PIPELINE_PRESET,
   OPENAI_ENGINE_MODELS,
@@ -15,6 +16,7 @@ import { useExperienceMode } from '../../lib/experience-mode';
 import { ModularPipelineConfigPanel } from '../../components/ModularPipelineConfigPanel';
 import { InworldConfigPanel } from '../../components/InworldConfigPanel';
 import { CartesiaConfigPanel } from '../../components/CartesiaConfigPanel';
+import { GeminiLiveConfigPanel } from '../../components/GeminiLiveConfigPanel';
 import {
   Alert,
   Badge,
@@ -186,6 +188,7 @@ type TenantForm = {
   pipelineConfig: VoicePipelineConfig;
   inworldConfig: NonNullable<TenantConfig['inworldConfig']>;
   cartesiaConfig: NonNullable<TenantConfig['cartesiaConfig']>;
+  geminiLiveConfig: NonNullable<TenantConfig['geminiLiveConfig']>;
 };
 
 function normalizeEngine(raw?: string | null): StsEngine {
@@ -194,6 +197,7 @@ function normalizeEngine(raw?: string | null): StsEngine {
   if (raw === 'pipeline') return 'pipeline';
   if (raw === 'inworld') return 'inworld';
   if (raw === 'cartesia') return 'cartesia';
+  if (raw === 'gemini_live' || raw === 'gemini' || raw === 'google') return 'gemini_live';
   return 'openai';
 }
 
@@ -252,6 +256,18 @@ function toForm(t?: TenantConfig | null): TenantForm {
       apiKey: '',
       hasApiKey: t?.cartesiaConfig?.hasApiKey,
       apiKeyMasked: t?.cartesiaConfig?.apiKeyMasked ?? null,
+    },
+    geminiLiveConfig: {
+      model: t?.geminiLiveConfig?.model ?? DEFAULT_GEMINI_LIVE_CONFIG.model,
+      voiceName: t?.geminiLiveConfig?.voiceName ?? DEFAULT_GEMINI_LIVE_CONFIG.voiceName,
+      temperature: t?.geminiLiveConfig?.temperature ?? DEFAULT_GEMINI_LIVE_CONFIG.temperature,
+      thinkingLevel: t?.geminiLiveConfig?.thinkingLevel ?? DEFAULT_GEMINI_LIVE_CONFIG.thinkingLevel,
+      googleSearch: t?.geminiLiveConfig?.googleSearch ?? DEFAULT_GEMINI_LIVE_CONFIG.googleSearch,
+      prefixPaddingMs: t?.geminiLiveConfig?.prefixPaddingMs ?? DEFAULT_GEMINI_LIVE_CONFIG.prefixPaddingMs,
+      silenceDurationMs: t?.geminiLiveConfig?.silenceDurationMs ?? DEFAULT_GEMINI_LIVE_CONFIG.silenceDurationMs,
+      apiKey: '',
+      hasApiKey: t?.geminiLiveConfig?.hasApiKey,
+      apiKeyMasked: t?.geminiLiveConfig?.apiKeyMasked ?? null,
     },
     openaiPromptId: t?.openaiPromptId ?? '',
     openaiVadType: t?.openaiVadType ?? (stsEngine === 'openai_live' ? 'semantic_vad' : 'server_vad'),
@@ -360,6 +376,20 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
               },
             }
           : {}),
+        ...(form.stsEngine === 'gemini_live'
+          ? {
+              geminiLiveConfig: {
+                model: form.geminiLiveConfig.model,
+                voiceName: form.geminiLiveConfig.voiceName,
+                temperature: Number(form.geminiLiveConfig.temperature ?? 0.7),
+                thinkingLevel: form.geminiLiveConfig.thinkingLevel,
+                googleSearch: Boolean(form.geminiLiveConfig.googleSearch),
+                prefixPaddingMs: Number(form.geminiLiveConfig.prefixPaddingMs) || 160,
+                silenceDurationMs: Number(form.geminiLiveConfig.silenceDurationMs) || 350,
+                ...(form.geminiLiveConfig.apiKey?.trim() ? { apiKey: form.geminiLiveConfig.apiKey.trim() } : {}),
+              },
+            }
+          : {}),
         voice:
           form.stsEngine === 'pipeline'
             ? form.pipelineConfig.tts.voiceId
@@ -369,7 +399,9 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                 ? (form.cartesiaConfig.mode === 'agent'
                     ? (form.cartesiaConfig.agentId || 'cartesia-agent')
                     : form.cartesiaConfig.voiceId)
-                : form.voice,
+                : form.stsEngine === 'gemini_live'
+                  ? form.geminiLiveConfig.voiceName
+                  : form.voice,
         openaiModel: form.openaiModel,
         openaiPromptId: form.openaiPromptId.trim() || null,
         openaiVadType: form.openaiVadType,
@@ -489,6 +521,7 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                   const isPipeline = eng === 'pipeline';
                   const isInworld = eng === 'inworld';
                   const isCartesia = eng === 'cartesia';
+                  const isGeminiLive = eng === 'gemini_live';
                   const usage = usagesMap[t.id];
                   const usageTooltip = usage && usage.totalReferences > 0
                     ? [
@@ -507,7 +540,7 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                         {isAtLeast('advanced') && <div className="font-mono text-[11px] text-slate-500">{t.id}</div>}
                       </td>
                       <td className="text-xs">
-                        <Badge tone={isEleven || isInworld ? 'blue' : isLive || isPipeline ? 'green' : 'brand'}>
+                        <Badge tone={isEleven || isInworld ? 'blue' : isLive || isPipeline || isGeminiLive ? 'green' : 'brand'}>
                           {isEleven
                             ? 'ElevenLabs STS'
                             : isLive
@@ -518,7 +551,9 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                                   ? 'Inworld STS'
                                   : isCartesia
                                     ? 'Cartesia'
-                                    : 'OpenAI Realtime'}
+                                    : isGeminiLive
+                                      ? 'Google Gemini Live'
+                                      : 'OpenAI Realtime'}
                         </Badge>
                         <div className="mt-1 text-[11px] text-slate-600">
                           {isEleven
@@ -531,7 +566,9 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                                   ? (t.cartesiaConfig?.mode === 'agent'
                                       ? `Line ID: ${t.cartesiaConfig.agentId || '--'}`
                                       : `${t.cartesiaConfig?.ttsModel || 'sonic-3.6'} · ${t.cartesiaConfig?.sttModel || 'ink-2'}`)
-                                  : `${t.voice || 'marin'} · ${t.openaiModel || 'gpt-realtime-mini'}`}
+                                  : isGeminiLive
+                                    ? `${t.geminiLiveConfig?.voiceName || 'Aoede'} · ${t.geminiLiveConfig?.model || 'gemini-3.1-flash-live-preview'}`
+                                    : `${t.voice || 'marin'} · ${t.openaiModel || 'gpt-realtime-mini'}`}
                         </div>
                       </td>
                       <td className="text-xs">
@@ -728,6 +765,7 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                     <option value="pipeline">Pipeline Modular (Open Source / Personalizado)</option>
                     <option value="inworld">Inworld STS (Realtime)</option>
                     <option value="cartesia">Cartesia (Line / Sonic + Ink)</option>
+                    <option value="gemini_live">Google Gemini Live (Native Audio)</option>
                   </Select>
                 )}
               </Field>
@@ -766,6 +804,17 @@ export function TenantsTab({ onTestTenant }: { onTestTenant: (tenantId: string) 
                       cartesiaConfig: nextCc,
                       voice: nextCc.mode === 'agent' ? (nextCc.agentId || 'cartesia-agent') : nextCc.voiceId,
                     },
+                  })
+                }
+              />
+            ) : editing.form.stsEngine === 'gemini_live' ? (
+              <GeminiLiveConfigPanel
+                value={editing.form.geminiLiveConfig}
+                tenantId={editing.isNew ? undefined : editing.form.id}
+                onChange={(nextGc) =>
+                  setEditing({
+                    ...editing,
+                    form: { ...editing.form, geminiLiveConfig: nextGc, voice: nextGc.voiceName },
                   })
                 }
               />
