@@ -1093,13 +1093,14 @@ export async function telephonyRoutes(app: FastifyInstance) {
         return { total: 0, history: [], viewMode: isSuper ? 'SUPER_ADMIN_FULL' : 'CLIENT_TIME_ONLY' };
       }
 
+      const canSeeCosts = isSuper || a.role === 'ADMIN';
       const history = (Array.isArray(raw?.history) ? raw.history : [])
         .filter((h: any) => {
           const tid = String(h?.tenantId || 'default');
           if (reqTid && tid !== reqTid) return false;
           return allowedAgents.has(tid);
         })
-        .map((h: any) => sanitizeCallItem(h, isSuper));
+        .map((h: any) => sanitizeCallItem(h, canSeeCosts));
 
       return {
         total: history.length,
@@ -1112,7 +1113,7 @@ export async function telephonyRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/telephony/calls/:id', async (req) => {
     const a = actor(req);
     const call = await assertCallOwnership(a.workspaceId, req.params.id, a.role);
-    return sanitizeCallItem(call, isSuperAdminRole(a.role));
+    return sanitizeCallItem(call, isSuperAdminRole(a.role) || a.role === 'ADMIN');
   });
 
   app.get<{ Params: { id: string } }>('/telephony/calls/:id/transcript', async (req) => {

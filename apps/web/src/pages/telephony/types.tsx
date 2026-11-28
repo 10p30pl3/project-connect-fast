@@ -67,6 +67,8 @@ export type HistoryItem = {
   correlationId?: string;
   tabulationCode?: string;
   costUsd?: number;
+  costBrl?: number;
+  totalTokens?: number;
   recordingFile?: string | null;
   stsEngine?: string;
   amdResult?: string;

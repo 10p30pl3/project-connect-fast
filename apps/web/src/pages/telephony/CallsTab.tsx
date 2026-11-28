@@ -78,7 +78,7 @@ export function CallsTab({
   const qc = useQueryClient();
   const toast = useToast();
   const canOperate = can('telephony.hangup');
-  const canSeeCosts = isSuperAdminRole(me?.role);
+  const canSeeCosts = isSuperAdminRole(me?.role) || me?.role === 'ADMIN';
 
   const [search, setSearch] = useState('');
   const [direction, setDirection] = useState('all');
@@ -408,7 +408,7 @@ export function CallsTab({
       'Tabulacao',
       'AMD',
       'Desligamento',
-      ...(canSeeCosts ? ['CustoUSD'] : []),
+      ...(canSeeCosts ? ['CustoUSD', 'CustoBRL'] : []),
     ];
     const rows = history.map((h) => [
       h.startedAt ?? '',
@@ -421,7 +421,12 @@ export function CallsTab({
       h.tabulationCode ?? '',
       h.amdResult ?? '',
       h.hangupReason ?? '',
-      ...(canSeeCosts ? [h.costUsd != null ? h.costUsd.toFixed(4) : ''] : []),
+      ...(canSeeCosts
+        ? [
+            h.costUsd != null ? h.costUsd.toFixed(4) : '',
+            h.costBrl != null ? h.costBrl.toFixed(2) : '',
+          ]
+        : []),
     ]);
     const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCsvCell).join(';')).join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1156,7 +1161,7 @@ export function CallsTab({
                   <th>Latência</th>
                   {isAtLeast('advanced') && <th>Tabulação / AMD</th>}
                   {isAtLeast('advanced') && <th>Desligamento</th>}
-                  {canSeeCosts && isAtLeast('advanced') && <th className="text-right">Custo IA</th>}
+                  {canSeeCosts && <th className="text-right">Custo IA</th>}
                   <th className="text-right">Gravação</th>
                 </tr>
               </thead>
@@ -1222,9 +1227,22 @@ export function CallsTab({
                           ) : null}
                         </td>
                       )}
-                      {canSeeCosts && isAtLeast('advanced') && (
-                        <td className="text-right tabular-nums text-xs">
-                          {h.costUsd != null ? `US$ ${h.costUsd.toFixed(4)}` : '—'}
+                      {canSeeCosts && (
+                        <td className="text-right tabular-nums text-xs whitespace-nowrap">
+                          {h.costUsd != null || h.costBrl != null ? (
+                            <div className="flex flex-col items-end gap-0.5">
+                              <span className="font-medium text-slate-900">
+                                {h.costUsd != null ? `US$ ${h.costUsd.toFixed(4)}` : `R$ ${h.costBrl!.toFixed(2).replace('.', ',')}`}
+                              </span>
+                              {h.costUsd != null && h.costBrl != null && (
+                                <span className="text-[11px] text-slate-400">
+                                  R$ {h.costBrl.toFixed(2).replace('.', ',')}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
                         </td>
                       )}
                       <td className="text-right">
