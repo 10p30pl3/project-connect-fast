@@ -25,6 +25,7 @@ class InworldS2SBridge extends StsBridgeBase {
     this.lastUsage = null;
     this.ttsCharacters = 0;
     this.bargeInConsecutiveFrames = 0;
+    this.hasActiveInworldResponse = false;
     this.outputSampleRate = 24000;
     this._pcmByteCarry = Buffer.alloc(0);
     this._hpPrevIn = 0;
@@ -186,6 +187,7 @@ class InworldS2SBridge extends StsBridgeBase {
         clearTimeout(timeout);
         this.inworldConnected = false;
         this.inworldReady = false;
+        this.hasActiveInworldResponse = false;
         if (!this.isTerminated) {
           this.failureStage = 'ai_provider';
           this.terminateCall(code === 1008 || code === 4401 ? 'inworld_auth_failed' : 'inworld_disconnected');
@@ -228,10 +230,13 @@ class InworldS2SBridge extends StsBridgeBase {
     if (!this.inworldReady || this.isMuted || this.isOnHold) return;
     const { interruptResponse } = this.getCredentials();
 
-    // Barge-in local rápido (< 300ms) caso interlocutor interrompa durante fala da IA
-    if (this.isAgentTalking && interruptResponse && this.canTriggerBargeIn() && rms >= 0.05) {
+    // Barge-in local rápido (< 300ms) com filtro biométrico/VAD para evitar cortes por eco em viva-voz
+    const hasFilter = Boolean((this.isDspFilterActive && this.crosstalkFilter) || this.frameVad);
+    const speechQualified = hasFilter ? this._lastLocalBargeInActive : true;
+    const requiredFrames = Number(this.tenant?.bargeinAttackFrames || process.env.BARGEIN_ATTACK_FRAMES || 3);
+    if (this.isAgentTalking && interruptResponse && this.canTriggerBargeIn() && speechQualified && rms >= 0.05) {
       this.bargeInConsecutiveFrames += 1;
-      if (this.bargeInConsecutiveFrames >= 2) {
+      if (this.bargeInConsecutiveFrames >= requiredFrames) {
         this.bargeInConsecutiveFrames = 0;
         void this.interruptAgent('local_vad');
       }
@@ -261,7 +266,10 @@ class InworldS2SBridge extends StsBridgeBase {
   interruptAgent(reason = 'barge_in') {
     const t0 = Date.now();
     this._clearPlaybackBuffer();
-    this._sendEvent({ type: 'response.cancel' });
+    if (this.hasActiveInworldResponse) {
+      this.hasActiveInworldResponse = false;
+      this._sendEvent({ type: 'response.cancel' });
+    }
     this.lastBargeInStopMs = Math.max(0, Date.now() - t0);
     this.emit('barge_in', { callId: this.callId, reason, stopMs: this.lastBargeInStopMs });
     return { interrupted: true, stopMs: this.lastBargeInStopMs };
@@ -307,11 +315,13 @@ class InworldS2SBridge extends StsBridgeBase {
     }
 
     if (msg.type === 'response.created') {
+      this.hasActiveInworldResponse = true;
       this._resetAudioDsp();
       return;
     }
 
     if (msg.type === 'response.cancelled') {
+      this.hasActiveInworldResponse = false;
       this._clearPlaybackBuffer();
       return;
     }
@@ -332,6 +342,7 @@ class InworldS2SBridge extends StsBridgeBase {
     if (msg.type === 'response.output_audio.delta' || msg.type === 'response.audio.delta') {
       const b64 = msg.delta || '';
       if (!b64) return;
+      this.hasActiveInworldResponse = true;
       this.greetingDelivered = true;
       let pcm = Buffer.from(b64, 'base64');
       if (this._pcmByteCarry.length > 0) {
@@ -358,6 +369,9 @@ class InworldS2SBridge extends StsBridgeBase {
     }
 
     if (msg.type === 'response.output_audio.done' || msg.type === 'response.audio.done' || msg.type === 'response.done') {
+      if (msg.type === 'response.done') {
+        this.hasActiveInworldResponse = false;
+      }
       if (msg.response?.usage) {
         this.lastUsage = msg.response.usage;
       }

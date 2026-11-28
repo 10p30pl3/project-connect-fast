@@ -783,3 +783,82 @@ test('InworldS2SBridge preserva alinhamento PCM ímpar, aplica gate em ruído ba
     await mockServer.close();
   }
 });
+
+test('InworldS2SBridge grava áudio no CallRecorder, evita response.cancel após response.done e filtra ruído no barge-in local', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+
+  let cancelCount = 0;
+  let resolveConn;
+  const connPromise = new Promise((r) => { resolveConn = r; });
+
+  const mockServer = await startMockWsServer((ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'response.cancel') cancelCount += 1;
+    });
+    resolveConn(ws);
+  });
+
+  const media = createFakeMediaBridge();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voll-rec-test-'));
+  const bridge = new InworldS2SBridge(
+    {
+      id: 'inworld-rec-test',
+      stsEngine: 'inworld',
+      skipInitialGreeting: true,
+      bargeinGraceSec: 0,
+      recordingDir: tmpDir,
+      inworldConfig: { apiKey: 'dGVzdC1pbg==', interruptResponse: true },
+    },
+    {},
+    { wsUrl: mockServer.url, skipSonar: true },
+  );
+
+  try {
+    await bridge.start({ callId: 'call-inw-rec-1', mediaBridge: media });
+    const serverSocket = await connPromise;
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Simula resposta completa no servidor (response.created -> delta -> response.done),
+    // enquanto o playout local no FreeSWITCH ainda está ativo (isAgentTalking = true).
+    serverSocket.send(JSON.stringify({ type: 'response.created' }));
+    serverSocket.send(JSON.stringify({
+      type: 'response.output_audio.delta',
+      delta: Buffer.alloc(960).toString('base64'),
+      sample_rate: 24000,
+    }));
+    serverSocket.send(JSON.stringify({ type: 'response.done' }));
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Mantém isAgentTalking = true simulando buffer ainda tocando no FreeSWITCH
+    bridge.isAgentTalking = true;
+
+    // 1) Ruído impulsivo não-vocal (alta frequência alternada, sem pitch vocal humano) não deve disparar barge-in local
+    const noiseFrame = Buffer.alloc(320); // 20ms @ 8kHz
+    for (let i = 0; i < 160; i += 1) {
+      noiseFrame.writeInt16LE(i % 2 === 0 ? 4000 : -4000, i * 2);
+    }
+    media.emit('audio', noiseFrame);
+    media.emit('audio', noiseFrame);
+    media.emit('audio', noiseFrame);
+    assert.equal(media.killCount, 0);
+
+    // 2) Interrupt após response.done deve limpar playback local SEM enviar response.cancel à Inworld
+    bridge.interruptAgent('after_done');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(media.killCount, 1);
+    assert.equal(cancelCount, 0);
+
+    // 3) Gravação estéreo deve ter gravado dados reais (> 44 bytes do cabeçalho WAV)
+    const wavPath = bridge.recorder.filePath;
+    await bridge.stop();
+    const stat = fs.statSync(wavPath);
+    assert.ok(stat.size > 44, `Esperava WAV > 44 bytes, obtido ${stat.size}`);
+  } finally {
+    await bridge.stop().catch(() => {});
+    await mockServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

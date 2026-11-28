@@ -193,9 +193,12 @@ class GeminiLiveBridge extends StsBridgeBase {
   onCustomerAudio(pcm8k, rms) {
     if (!this.geminiReady || this.isMuted || this.isOnHold) return;
 
-    if (this.isAgentTalking && this.canTriggerBargeIn() && rms >= 0.05) {
+    const hasFilter = Boolean((this.isDspFilterActive && this.crosstalkFilter) || this.frameVad);
+    const speechQualified = hasFilter ? this._lastLocalBargeInActive : true;
+    const requiredFrames = Number(this.tenant?.bargeinAttackFrames || process.env.BARGEIN_ATTACK_FRAMES || 3);
+    if (this.isAgentTalking && this.canTriggerBargeIn() && speechQualified && rms >= 0.05) {
       this.bargeInConsecutiveFrames += 1;
-      if (this.bargeInConsecutiveFrames >= 2) {
+      if (this.bargeInConsecutiveFrames >= requiredFrames) {
         this.bargeInConsecutiveFrames = 0;
         void this.interruptAgent('local_vad');
       }

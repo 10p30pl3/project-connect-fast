@@ -109,7 +109,7 @@ class StsBridgeBase extends EventEmitter {
     this.crosstalkMode = String(
       this.sipHeaders['x-crosstalk-mode'] || this.tenant.crosstalkFilter?.mode || 'atual',
     ).toLowerCase();
-    this.crosstalkRatio = Number(this.tenant.crosstalkFilter?.ratio ?? 2.5);
+    this.crosstalkRatio = Number(this.tenant.crosstalkFilter?.ratio ?? process.env.CROSSTALK_RATIO ?? 0.45);
     this.isDspFilterActive = this.crosstalkMode === 'atual' || this.crosstalkMode === 'dsp';
     this.isNeuralFilterActive = this.crosstalkMode === 'wespeaker' || this.crosstalkMode === 'ecapa';
     this.crosstalkFilter = this.isDspFilterActive ? new CrosstalkFilter({ ratio: this.crosstalkRatio, hangoverMs: 400 }) : null;
@@ -118,6 +118,7 @@ class StsBridgeBase extends EventEmitter {
       attackFrames: Number(this.tenant?.bargeinAttackFrames || process.env.BARGEIN_ATTACK_FRAMES || 3),
       noiseRatio: 2.8,
     });
+    this._lastLocalBargeInActive = false;
 
     this.deviceMode = 'viva_voz';
     this.currentProfile = 'SILENCE';
@@ -394,6 +395,11 @@ class StsBridgeBase extends EventEmitter {
 
   _handleIncomingPcm8k(pcm8kBuffer) {
     if (this.isTerminated || !this.isActive || !pcm8kBuffer || pcm8kBuffer.length === 0) return;
+    if (this.recorder && !this.recorder.isStopped && !this.recorder.isPaused) {
+      try {
+        this.recorder.writeUserChunk(pcm8kBuffer);
+      } catch {}
+    }
     try {
       this.liveMonitor?.pushCallerAudio(pcm8kBuffer);
     } catch {}
@@ -404,7 +410,25 @@ class StsBridgeBase extends EventEmitter {
       try { this.whisperSession.pushAudio(pcm8kBuffer); } catch {}
     }
 
-    if (this.isBargeinGraceActive()) return;
+    if (this.isBargeinGraceActive()) {
+      this._lastLocalBargeInActive = false;
+      return;
+    }
+
+    // Avalia fala ativa local via CrosstalkFilter (DSP biométrico) ou FrameVad
+    // para calibrar o voiceprint do titular e evitar falso barge-in por eco/ruído em viva-voz.
+    let localBargeInActive = false;
+    if (this.isDspFilterActive && this.crosstalkFilter) {
+      try {
+        const isPrimary = this.crosstalkFilter.process(pcm8kBuffer, this.isAgentTalking);
+        localBargeInActive = Boolean(isPrimary && this.crosstalkFilter.isActivelySpeaking(this.isAgentTalking));
+      } catch {}
+    } else if (this.frameVad) {
+      try {
+        localBargeInActive = Boolean(this.frameVad.process(pcm8kBuffer));
+      } catch {}
+    }
+    this._lastLocalBargeInActive = localBargeInActive;
 
     const rms = computePcm16Rms(pcm8kBuffer);
     const now = Date.now();
