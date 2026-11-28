@@ -37,6 +37,14 @@ function computePcm16Rms(buf) {
   return Math.sqrt(sumSq / samples);
 }
 
+function formatDelayLabel(delayMs) {
+  if (delayMs === null || delayMs === undefined || !Number.isFinite(delayMs)) return null;
+  if (delayMs === 0) return 'Delay: < 1s';
+  if (delayMs < 1000) return `Delay: ${Math.round(delayMs)}ms`;
+  const sec = delayMs / 1000;
+  return `Delay: ${sec >= 10 ? Math.round(sec) : sec.toFixed(1)}s`;
+}
+
 const DEFAULT_VOICE_TOOLS = [
   {
     type: 'function',
@@ -138,6 +146,11 @@ class StsBridgeBase extends EventEmitter {
     this.lastClientTurnTime = null;
     this.hasHadClientTurn = false;
     this.speechStartAt = null;
+    this._localSpeechActive = false;
+    this._localSilenceFrames = 0;
+    this._lastUserSpeechEndAt = null;
+    this._lastMeasuredTurnDelayMs = null;
+    this._pendingAgentTurnEntry = null;
     this.firstAudioLoggedTurn = -1;
     this.turnIndex = 0;
     this.turnMetrics = [];
@@ -330,6 +343,55 @@ class StsBridgeBase extends EventEmitter {
     }
   }
 
+  markUserSpeechStarted(ts = Date.now()) {
+    this._localSpeechActive = true;
+    this._localSilenceFrames = 0;
+    this.speechStartAt = ts;
+    this._lastMeasuredTurnDelayMs = null;
+    this._pendingAgentTurnEntry = null;
+    try {
+      this.liveMonitor?.markUserSpeechStart(ts);
+    } catch {}
+  }
+
+  markUserSpeechEnded(ts = Date.now(), endpointingMs = null) {
+    this._localSpeechActive = false;
+    this._localSilenceFrames = 0;
+    this._lastUserSpeechEndAt = ts;
+    this.speechStartAt = ts;
+    this._lastMeasuredTurnDelayMs = null;
+    this._pendingAgentTurnEntry = null;
+    try {
+      this.liveMonitor?.markUserSpeechEnd(ts, endpointingMs);
+    } catch {}
+  }
+
+  markAgentFirstAudio(ts = Date.now()) {
+    const refTs = this._lastUserSpeechEndAt || this.speechStartAt;
+    if (!refTs || this.firstAudioLoggedTurn === this.turnIndex) return null;
+    this.firstAudioLoggedTurn = this.turnIndex;
+    const deltaMs = Math.max(0, Math.round(ts - refTs));
+    if (this._pendingAgentTurnEntry) {
+      this._pendingAgentTurnEntry.delayMs = deltaMs;
+      this._pendingAgentTurnEntry.delayLabel = formatDelayLabel(deltaMs);
+      this._pendingAgentTurnEntry = null;
+      this._lastMeasuredTurnDelayMs = null;
+    } else {
+      this._lastMeasuredTurnDelayMs = deltaMs;
+    }
+    if (this.liveMonitor) {
+      try {
+        if (!this.liveMonitor._awaitingAiAfterUser) {
+          this.liveMonitor.markUserSpeechEnd(refTs);
+        }
+        this.liveMonitor.markAiFirstAudio(ts);
+      } catch {}
+    }
+    this.speechStartAt = null;
+    this._lastUserSpeechEndAt = null;
+    return this.recordLatencySample(deltaMs, this.lastBargeInStopMs);
+  }
+
   _handleIncomingPcm8k(pcm8kBuffer) {
     if (this.isTerminated || !this.isActive || !pcm8kBuffer || pcm8kBuffer.length === 0) return;
     try {
@@ -345,9 +407,19 @@ class StsBridgeBase extends EventEmitter {
     if (this.isBargeinGraceActive()) return;
 
     const rms = computePcm16Rms(pcm8kBuffer);
+    const now = Date.now();
     if (rms >= 0.024) {
-      this.speechStartAt = Date.now();
-      try { this.liveMonitor?.markUserSpeechStart(); } catch {}
+      if (!this._localSpeechActive) {
+        this.markUserSpeechStarted(now);
+      } else {
+        this.speechStartAt = now;
+        this._localSilenceFrames = 0;
+      }
+    } else if (this._localSpeechActive) {
+      this._localSilenceFrames += 1;
+      if (this._localSilenceFrames >= 10) {
+        this.markUserSpeechEnded(this.speechStartAt || now);
+      }
     }
 
     if (typeof this.onCustomerAudio === 'function') {
@@ -419,10 +491,21 @@ class StsBridgeBase extends EventEmitter {
   }
 
   getLatencySummary() {
+    const lmStats = this.liveMonitor ? this.liveMonitor.getStats() : null;
     const valid = this.turnMetrics.map((m) => m.timeToFirstAudioMs).filter((n) => Number.isFinite(n));
+    const sorted = [...valid].sort((a, b) => a - b);
     const avg = valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null;
-    const max = valid.length ? Math.max(...valid) : null;
+    const p50 = valid.length ? sorted[Math.floor(sorted.length / 2)] : null;
+    const max = valid.length ? sorted[sorted.length - 1] : null;
+    const last = valid.length ? valid[valid.length - 1] : null;
+    const useLm = Boolean(lmStats && lmStats.turnsCount > 0);
     return {
+      lastMs: useLm ? lmStats.lastMs : last,
+      avgMs: useLm ? lmStats.avgMs : avg,
+      p50Ms: useLm ? lmStats.p50Ms : p50,
+      maxMs: useLm ? lmStats.maxMs : max,
+      turnsCount: useLm ? lmStats.turnsCount : valid.length,
+      history: useLm ? lmStats.history : [],
       turnsMeasured: valid.length,
       avgTimeToFirstAudioMs: avg,
       maxTimeToFirstAudioMs: max,
@@ -447,24 +530,47 @@ class StsBridgeBase extends EventEmitter {
     const role = speaker === 'Atendente' ? 'Atendente' : 'Cliente';
     const timestamp = formatDateTime();
     let delayMs = null;
+    let delayLabel = null;
+    let awaitingAudioForDelay = false;
     if (role === 'Cliente') {
       this.lastClientTurnTime = now;
-    } else if (this.lastClientTurnTime) {
-      delayMs = Math.max(0, now - this.lastClientTurnTime);
-      this.lastClientTurnTime = null;
+      this.hasHadClientTurn = true;
+      this._pendingAgentTurnEntry = null;
+    } else {
+      if (this._lastMeasuredTurnDelayMs !== null) {
+        delayMs = this._lastMeasuredTurnDelayMs;
+        this._lastMeasuredTurnDelayMs = null;
+        this.lastClientTurnTime = null;
+      } else if (this.lastClientTurnTime) {
+        delayMs = Math.max(0, now - this.lastClientTurnTime);
+        this.lastClientTurnTime = null;
+        awaitingAudioForDelay = Boolean(this._lastUserSpeechEndAt || this.speechStartAt);
+      }
+      if (delayMs !== null) {
+        delayLabel = formatDelayLabel(delayMs);
+      } else if (!this.hasHadClientTurn) {
+        delayLabel = 'Saudação';
+      }
+      this.hasHadClientTurn = true;
     }
-    const entry = {
+    let entry = {
       timestamp,
       speaker: role,
       text: cleanText,
       delayMs,
+      delayLabel,
       formatted: `[${timestamp}] ${role}: ${cleanText}`,
     };
 
     if (this.recorder && !this.recorder.isStopped && !this.recorder.isPaused) {
       try {
-        this.recorder.addTranscript(role, cleanText, new Date(), { delayMs });
+        const recEntry = this.recorder.addTranscript(role, cleanText, new Date(), { delayMs, delayLabel });
+        if (recEntry) entry = recEntry;
       } catch {}
+    }
+
+    if (role === 'Atendente') {
+      this._pendingAgentTurnEntry = awaitingAudioForDelay ? entry : null;
     }
 
     this.transcriptLog.push(entry);
@@ -478,7 +584,14 @@ class StsBridgeBase extends EventEmitter {
     } catch {}
     try {
       if (this.mediaBridge && typeof this.mediaBridge.sendEvent === 'function') {
-        this.mediaBridge.sendEvent({ type: 'transcript', speaker: role, text: cleanText, timestamp });
+        this.mediaBridge.sendEvent({
+          type: 'transcript',
+          speaker: role,
+          text: cleanText,
+          timestamp,
+          delayMs,
+          delayLabel,
+        });
       }
     } catch {}
     return entry;
@@ -671,6 +784,8 @@ class StsBridgeBase extends EventEmitter {
 
   getCallInfo(includeTranscript = false) {
     const durationSec = this.startedAt ? Math.floor((Date.now() - this.startedAt.getTime()) / 1000) : 0;
+    const latencySummary = this.getLatencySummary();
+    const lmStats = this.liveMonitor ? this.liveMonitor.getStats() : null;
     const info = {
       callId: this.callId,
       channelUuid: this.channelUuid,
@@ -687,8 +802,8 @@ class StsBridgeBase extends EventEmitter {
       recordingFile: this.recorder?.fileName || null,
       transcriptFile: this.recorder?.transcriptFileName || null,
       transcriptTurnsCount: this.transcriptLog.length,
-      latencyStats: this.getLatencySummary(),
-      responseLatency: this.liveMonitor ? this.liveMonitor.getStats() : null,
+      latencyStats: latencySummary,
+      responseLatency: lmStats && lmStats.turnsCount > 0 ? lmStats : latencySummary,
       correlationId: this.correlationId || this.callId,
       failureStage: this.failureStage || 'none',
     };
@@ -781,4 +896,5 @@ module.exports = {
   DEFAULT_VOICE_TOOLS,
   computePcm16Rms,
   deepFreezeClone,
+  formatDelayLabel,
 };

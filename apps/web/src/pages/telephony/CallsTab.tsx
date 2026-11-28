@@ -100,6 +100,15 @@ export function CallsTab({
   const [xferMode, setXferMode] = useState<'blind' | 'refer'>('blind');
 
   const [transcriptCallId, setTranscriptCallId] = useState<string | null>(null);
+  const [autoOpenMonitor, setAutoOpenMonitor] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('voll.calls.autoOpenMonitor');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const seenCallIdsRef = useRef<Set<string>>(new Set());
   const [advancedMonitorOpen, setAdvancedMonitorOpen] = useState(false);
   const [advancedMonitorInitCallId, setAdvancedMonitorInitCallId] = useState<string | null>(null);
   const [advancedMonitorInitSection, setAdvancedMonitorInitSection] = useState<'filters' | 'monitor'>('filters');
@@ -130,9 +139,34 @@ export function CallsTab({
   const liveQ = useQuery({
     queryKey: ['telephony', 'calls'],
     queryFn: () => get<{ count: number; calls: LiveCall[] }>('/telephony/calls'),
-    refetchInterval: 3000,
+    refetchInterval: 1500,
     retry: false,
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('voll.calls.autoOpenMonitor', String(autoOpenMonitor));
+    } catch {}
+  }, [autoOpenMonitor]);
+
+  useEffect(() => {
+    const activeCalls = liveQ.data?.calls;
+    if (!Array.isArray(activeCalls)) return;
+
+    const newCalls = activeCalls.filter((c) => c.callId && !seenCallIdsRef.current.has(c.callId));
+    for (const c of activeCalls) {
+      if (c.callId) seenCallIdsRef.current.add(c.callId);
+    }
+
+    if (!autoOpenMonitor || advancedMonitorOpen || newCalls.length === 0) return;
+
+    const currentStillActive = Boolean(
+      transcriptCallId && activeCalls.some((c) => c.callId === transcriptCallId),
+    );
+    if (!currentStillActive) {
+      setTranscriptCallId(newCalls[0].callId);
+    }
+  }, [liveQ.data?.calls, autoOpenMonitor, advancedMonitorOpen, transcriptCallId]);
 
   useEffect(() => {
     const activeCount = liveQ.data?.calls?.length ?? 0;
@@ -304,6 +338,10 @@ export function CallsTab({
     onSuccess: (res) => {
       toast('success', `Chamada originada${res?.callId ? ` (${res.callId})` : ''}!`);
       setOriginateOpen(false);
+      if (autoOpenMonitor && !advancedMonitorOpen && res?.callId) {
+        seenCallIdsRef.current.add(res.callId);
+        setTranscriptCallId(res.callId);
+      }
       invalidateCalls();
     },
     onError: (e) => toast('error', errorMessage(e)),
@@ -324,6 +362,10 @@ export function CallsTab({
     onSuccess: (res) => {
       toast('success', `Tronco ativado e chamada originada${res?.callId ? ` (${res.callId})` : ''}!`);
       setOriginateOpen(false);
+      if (autoOpenMonitor && !advancedMonitorOpen && res?.callId) {
+        seenCallIdsRef.current.add(res.callId);
+        setTranscriptCallId(res.callId);
+      }
       qc.invalidateQueries({ queryKey: ['telephony', 'trunks'] });
       invalidateCalls();
     },
@@ -415,9 +457,21 @@ export function CallsTab({
             <Badge tone={calls.length > 0 ? 'green' : 'gray'}>{calls.length} ativas</Badge>
           </div>
         }
-        tooltip="Monitoramento em tempo real (atualização a cada 3s) com comandos completos In-Call."
+        tooltip="Monitoramento em tempo real (atualização a cada 1,5s) com abertura automática ao entrar nova chamada."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <label
+              className="inline-flex cursor-pointer select-none items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              title="Abre automaticamente o monitor ao vivo assim que uma nova chamada entrar"
+            >
+              <input
+                type="checkbox"
+                checked={autoOpenMonitor}
+                onChange={(e) => setAutoOpenMonitor(e.target.checked)}
+                className="size-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+              />
+              <span>Auto-abrir monitor</span>
+            </label>
             {isAtLeast('advanced') && (
               <Button
                 size="sm"
@@ -789,6 +843,7 @@ export function CallsTab({
                   <th>Agente</th>
                   {isAtLeast('advanced') && <th>Sentido</th>}
                   <th>Duração</th>
+                  <th>Latência</th>
                   {isAtLeast('advanced') && <th>Tabulação / AMD</th>}
                   {isAtLeast('advanced') && <th>Desligamento</th>}
                   {canSeeCosts && isAtLeast('advanced') && <th className="text-right">Custo IA</th>}
@@ -820,6 +875,22 @@ export function CallsTab({
                         </td>
                       )}
                       <td className="tabular-nums text-xs font-medium">{fmtDuration(h.durationSec)}</td>
+                      <td className="tabular-nums text-xs">
+                        {(() => {
+                          const latMs = h.latencyStats?.p50Ms ?? h.latencyStats?.avgMs ?? h.latencyStats?.lastMs ?? null;
+                          if (latMs == null) return <span className="text-slate-400">—</span>;
+                          return (
+                            <div className="flex flex-col gap-0.5">
+                              <Badge tone={latMs <= 350 ? 'green' : latMs <= 750 ? 'amber' : 'red'}>
+                                {latMs} ms
+                              </Badge>
+                              {h.latencyStats?.turnsCount ? (
+                                <span className="text-[11px] text-slate-400">{h.latencyStats.turnsCount} turnos</span>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
+                      </td>
                       {isAtLeast('advanced') && (
                         <td className="text-xs">
                           <span>{h.tabulationCode ?? '—'}</span>
@@ -1361,6 +1432,8 @@ export function CallsTab({
                 ts?: string | number;
                 createdAt?: string | number;
                 time?: string | number;
+                delayMs?: number | null;
+                delayLabel?: string | null;
               }[] = Array.isArray(data?.transcript)
                 ? data.transcript
                 : Array.isArray(data?.turns)
@@ -1377,6 +1450,14 @@ export function CallsTab({
                       {turns.map((t, i) => {
                         const isAgent = /^(agent|assistant|ai|ia|atendente)/i.test(t.role || t.speaker || '');
                         const turnAt = t.at ?? t.timestamp ?? t.ts ?? t.createdAt ?? t.time;
+                        const turnDelayBadge = isAgent
+                          ? t.delayLabel ||
+                            (t.delayMs != null
+                              ? t.delayMs < 1000
+                                ? `Delay: ${t.delayMs}ms`
+                                : `Delay: ${(t.delayMs / 1000).toFixed(1)}s`
+                              : null)
+                          : null;
                         return (
                           <div key={i} className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}>
                             <span className="mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -1384,6 +1465,11 @@ export function CallsTab({
                               {turnAt !== undefined && turnAt !== null && turnAt !== '' && (
                                 <span className="font-mono font-normal normal-case tabular-nums text-slate-400">
                                   · {fmtFullDateTimeSec(turnAt)}
+                                </span>
+                              )}
+                              {turnDelayBadge && (
+                                <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium normal-case tabular-nums text-slate-600">
+                                  ⏱ {turnDelayBadge}
                                 </span>
                               )}
                             </span>

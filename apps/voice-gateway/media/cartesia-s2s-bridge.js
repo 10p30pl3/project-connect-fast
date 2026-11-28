@@ -202,11 +202,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
           const pcm8k = fmt === 'pcm_s16le'
             ? (Number(msg.media?.sample_rate || 16000) === 24000 ? this.resampler24to8.process(rawBuf) : this.resampler16to8.process(rawBuf))
             : mulawToLinear16(rawBuf);
-          if (this.speechStartAt && this.firstAudioLoggedTurn !== this.turnIndex) {
-            this.firstAudioLoggedTurn = this.turnIndex;
-            this.recordLatencySample(Date.now() - this.speechStartAt, this.lastBargeInStopMs);
-            this.speechStartAt = null;
-          }
+          this.markAgentFirstAudio(Date.now());
           this._pushAgentPcm8k(pcm8k);
           return;
         }
@@ -343,7 +339,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
         if (!text || !/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(text)) return;
         if (this.isBargeinGraceActive()) return;
 
-        this.speechStartAt = Date.now();
+        this.markUserSpeechEnded(Date.now());
         this.recordTranscriptTurn('Cliente', text);
         void this._runDirectTurn(text);
       });
@@ -401,11 +397,7 @@ class CartesiaS2SBridge extends StsBridgeBase {
         if ((msg.type === 'chunk' || msg.data) && msg.data) {
           const rawAudio = Buffer.from(msg.data, 'base64');
           const pcm8k = mulawToLinear16(rawAudio);
-          if (this.speechStartAt && this.firstAudioLoggedTurn !== this.turnIndex) {
-            this.firstAudioLoggedTurn = this.turnIndex;
-            this.recordLatencySample(Date.now() - this.speechStartAt, this.lastBargeInStopMs);
-            this.speechStartAt = null;
-          }
+          this.markAgentFirstAudio(Date.now());
           this._pushAgentPcm8k(pcm8k);
         }
         if (msg.done) {

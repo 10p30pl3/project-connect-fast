@@ -129,6 +129,15 @@ test('ModularPipelineBridge executa streaming STT -> LLM -> TTS com métricas e 
   assert.ok(metrics.estimatedCostUsd.llm > 0 && metrics.estimatedCostUsd.llm < 0.001);
   assert.ok(metrics.timeToFirstAudioMs >= 0);
 
+  const info = bridge.getCallInfo(true);
+  assert.equal(info.latencyStats.turnsCount, 1);
+  assert.equal(info.responseLatency.turnsCount, 1);
+  assert.ok(typeof info.latencyStats.lastMs === 'number');
+  assert.ok(typeof info.latencyStats.p50Ms === 'number');
+  const agentTurn = info.transcript.find((t) => t.speaker === 'agent');
+  assert.ok(agentTurn && typeof agentTurn.delayMs === 'number');
+  assert.match(String(agentTurn.delayLabel || ''), /^Delay:/);
+
   bridge.terminateCall('test_done');
 });
 

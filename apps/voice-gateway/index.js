@@ -2515,6 +2515,7 @@ async function startWebRtcSession({ tenantId, sdpOffer, caller = 'web-visitor', 
       sipHandoffState = null;
     }
     const aiUsage = aiCostTracker.getCallUsage(callId);
+    const callInfo = bridge && typeof bridge.getCallInfo === 'function' ? bridge.getCallInfo(true) : null;
     let recInfo = null;
     if (bridge) {
       recInfo = bridge.recorder ? { recordingFile: bridge.recorder.wavFileName, transcriptFile: bridge.recorder.txtFileName } : null;
@@ -2534,10 +2535,11 @@ async function startWebRtcSession({ tenantId, sdpOffer, caller = 'web-visitor', 
       stsEngine: (tenant.stsEngine || 'openai').toLowerCase(),
       recordingFile: recInfo?.recordingFile || null,
       transcriptFile: recInfo?.transcriptFile || null,
-      transcript: bridge?.transcriptLog || [],
+      transcript: callInfo?.transcript || bridge?.transcriptLog || [],
       totalTokens: aiUsage ? aiUsage.totalTokens : undefined,
       correlationId: bridge?.correlationId || callId,
-      failureStage: bridge?.failureStage || 'none'
+      failureStage: bridge?.failureStage || 'none',
+      latencyStats: callInfo?.latencyStats || callInfo?.responseLatency || null
     });
 
     const callbackUrl = metadata?.endedCallbackUrl

@@ -161,9 +161,14 @@ test('GeminiLiveBridge executa setupComplete, realtimeInput áudio/texto, barge-
     assert.ok(receivedPayloads.some((p) => p.setup?.model === 'models/gemini-3.1-flash-live-preview'));
     assert.ok(receivedPayloads.some((p) => typeof p.realtimeInput?.text === 'string' && p.realtimeInput.text.includes('Olá! Sou o agente Google Gemini.')));
 
-    // Envia áudio de cliente -> envia realtimeInput.audio 16kHz
+    // Envia áudio de cliente + inputTranscription -> envia realtimeInput.audio 16kHz e marca fala do cliente
     bridge.onCustomerAudio(Buffer.alloc(320), 0.01);
-    await new Promise((r) => setTimeout(r, 20));
+    serverSocket.send(JSON.stringify({
+      serverContent: {
+        inputTranscription: { text: 'Olá, quero testar.' },
+      },
+    }));
+    await new Promise((r) => setTimeout(r, 25));
     assert.ok(receivedPayloads.some((p) => p.realtimeInput?.audio?.mimeType === 'audio/pcm;rate=16000'));
 
     // Resposta PCM 24kHz + transcrição
@@ -179,6 +184,18 @@ test('GeminiLiveBridge executa setupComplete, realtimeInput áudio/texto, barge-
     }));
     await new Promise((r) => setTimeout(r, 40));
     assert.ok(media.chunks.length > 0);
+
+    const callInfo = bridge.getCallInfo(true);
+    assert.ok(callInfo.responseLatency.turnsCount >= 1);
+    assert.ok(callInfo.responseLatency.lastMs >= 10);
+    assert.ok(callInfo.responseLatency.avgMs >= 10);
+    assert.ok(callInfo.responseLatency.p50Ms >= 10);
+    assert.ok(callInfo.latencyStats.turnsCount >= 1);
+    assert.ok(callInfo.latencyStats.lastMs >= 10);
+    const agentTurn = callInfo.transcript.find((t) => t.speaker === 'Atendente');
+    assert.ok(agentTurn);
+    assert.ok(typeof agentTurn.delayMs === 'number' && agentTurn.delayMs >= 10);
+    assert.match(String(agentTurn.delayLabel || ''), /^Delay:/);
 
     // Interrupção (barge-in nativo)
     const t0 = Date.now();

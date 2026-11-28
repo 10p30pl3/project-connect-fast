@@ -71,7 +71,13 @@ export type HistoryItem = {
   stsEngine?: string;
   amdResult?: string;
   extractedData?: Record<string, unknown>;
-  latencyStats?: { p50Ms?: number; lastMs?: number; maxMs?: number; turnsCount?: number } | null;
+  latencyStats?: {
+    p50Ms?: number | null;
+    avgMs?: number | null;
+    lastMs?: number | null;
+    maxMs?: number | null;
+    turnsCount?: number;
+  } | null;
 };
 
 export type RecordingItem = {

@@ -248,11 +248,23 @@ test('InworldS2SBridge executa handshake Basic, áudio, barge-in <300ms, transfe
     assert.equal(receivedAuth, 'Basic dGVzdC1pbg==');
     assert.equal(receivedSessionUpdate.session.audio.output.model, 'inworld-tts-2');
 
-    // Simula delta de áudio da Inworld -> chega no mediaBridge PCM 8kHz
+    // Simula fim de fala do cliente + delta de áudio da Inworld -> chega no mediaBridge PCM 8kHz e mede latência
+    serverSocket.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped' }));
+    await new Promise((r) => setTimeout(r, 25));
     serverSocket.send(JSON.stringify({ type: 'response.output_audio.delta', delta: Buffer.alloc(960).toString('base64'), sample_rate: 24000 }));
+    serverSocket.send(JSON.stringify({ type: 'response.output_audio_transcript.done', transcript: 'Olá! Claro, como posso ajudar?' }));
     await new Promise((r) => setTimeout(r, 30));
     assert.ok(media.chunks.length > 0);
     assert.equal(bridge.isAgentTalking, true);
+
+    const inwCallInfo = bridge.getCallInfo(true);
+    assert.ok(inwCallInfo.responseLatency.turnsCount >= 1);
+    assert.ok(inwCallInfo.responseLatency.lastMs >= 10);
+    assert.ok(inwCallInfo.latencyStats.turnsCount >= 1);
+    assert.ok(inwCallInfo.latencyStats.p50Ms >= 10);
+    const inwAgentTurn = inwCallInfo.transcript.find((t) => t.speaker === 'Atendente');
+    assert.ok(inwAgentTurn && typeof inwAgentTurn.delayMs === 'number' && inwAgentTurn.delayMs >= 10);
+    assert.match(String(inwAgentTurn.delayLabel || ''), /^Delay:/);
 
     // Simula barge-in semântico da Inworld
     const bargeStart = Date.now();
@@ -364,7 +376,11 @@ test('CartesiaS2SBridge modo direct orquestra Ink turn.end -> LLM SSE -> Sonic c
       sonicPayloads.push(msg);
       if (!msg.cancel && msg.transcript?.trim()) {
         const mulaw = linear16ToMulaw(Buffer.alloc(320));
-        ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+        setTimeout(() => {
+          if (ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+          }
+        }, 20);
       }
     });
     resolveTts(ws);
@@ -415,10 +431,18 @@ test('CartesiaS2SBridge modo direct orquestra Ink turn.end -> LLM SSE -> Sonic c
     await bridge.start({ callId: 'call-car-d1', mediaBridge: media });
     const [sttWs, ttsWs] = await Promise.all([sttConnPromise, ttsConnPromise]);
     sttWs.send(JSON.stringify({ type: 'turn.end', transcript: 'Quero agendar uma demonstração.' }));
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 90));
 
     assert.ok(sonicPayloads.length >= 1);
     assert.ok(media.chunks.length >= 1);
+
+    const carCallInfo = bridge.getCallInfo(true);
+    assert.ok(carCallInfo.responseLatency.turnsCount >= 1);
+    assert.ok(carCallInfo.responseLatency.lastMs >= 10);
+    assert.ok(carCallInfo.latencyStats.turnsCount >= 1);
+    const carAgentTurn = carCallInfo.transcript.find((t) => t.speaker === 'Atendente');
+    assert.ok(carAgentTurn && typeof carAgentTurn.delayMs === 'number' && carAgentTurn.delayMs >= 10);
+    assert.match(String(carAgentTurn.delayLabel || ''), /^Delay:/);
 
     const chunksBefore = media.chunks.length;
     const activeCtx = bridge.activeContextId;
@@ -453,7 +477,11 @@ test('CartesiaS2SBridge sanitiza callId com ponto em context_id na saudação e 
       sonicPayloads.push(msg);
       if (!msg.cancel && msg.transcript?.trim()) {
         const mulaw = linear16ToMulaw(Buffer.alloc(320));
-        ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+        setTimeout(() => {
+          if (ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'chunk', context_id: msg.context_id, data: mulaw.toString('base64'), done: !msg.continue }));
+          }
+        }, 20);
       }
     });
     resolveTts(ws);

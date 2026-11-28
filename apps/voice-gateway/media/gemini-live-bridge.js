@@ -303,7 +303,7 @@ class GeminiLiveBridge extends StsBridgeBase {
 
       if (sc.inputTranscription?.text) {
         this.pendingInputTranscript += String(sc.inputTranscription.text);
-        if (!this.speechStartAt) this.speechStartAt = Date.now();
+        if (!this.speechStartAt) this.markUserSpeechStarted(Date.now());
       }
 
       if (sc.outputTranscription?.text) {
@@ -332,11 +332,7 @@ class GeminiLiveBridge extends StsBridgeBase {
                 ? pcm
                 : this.resampler24to8.process(pcm);
             const smoothed = this.reconFilter8k.process(pcm8k);
-            if (this.speechStartAt && this.firstAudioLoggedTurn !== this.turnIndex) {
-              this.firstAudioLoggedTurn = this.turnIndex;
-              this.recordLatencySample(Date.now() - this.speechStartAt, this.lastBargeInStopMs);
-              this.speechStartAt = null;
-            }
+            this.markAgentFirstAudio(Date.now());
             this._pushAgentPcm8k(smoothed);
           }
         }

@@ -77,7 +77,7 @@ class CallHistoryManager extends EventEmitter {
         userAgent: callData.userAgent || null,
         fsNodeId: callData.fsNodeId || null,
         stsEngine: callData.stsEngine || (callData.tenantId === 'eleven1' ? 'elevenlabs' : 'openai'),
-        latencyStats: callData.latencyStats || null,
+        latencyStats: callData.latencyStats || callData.responseLatency || null,
         startedAt,
         startedAtFormatted,
         endedAt: null,
@@ -127,6 +127,7 @@ class CallHistoryManager extends EventEmitter {
       if (patch.totalTokens !== undefined) active.totalTokens = patch.totalTokens;
       if (patch.amdResult !== undefined) active.amdResult = patch.amdResult;
       if (patch.latencyStats !== undefined) active.latencyStats = patch.latencyStats;
+      else if (patch.responseLatency !== undefined) active.latencyStats = patch.responseLatency;
 
       const enriched = this._enrichRecord(active);
       this.emit('call_update', enriched);
@@ -215,7 +216,7 @@ class CallHistoryManager extends EventEmitter {
           : (existingActive?.telephonyLogs || []),
         correlationId: callData.correlationId || existingActive?.correlationId || callData.attemptId || callData.callId,
         failureStage: callData.failureStage || existingActive?.failureStage || 'none',
-        latencyStats: callData.latencyStats || existingActive?.latencyStats || null,
+        latencyStats: callData.latencyStats || callData.responseLatency || existingActive?.latencyStats || null,
         isActive: false
       };
 
@@ -229,6 +230,9 @@ class CallHistoryManager extends EventEmitter {
         if (logEntry.costBrl > 0) existingEnded.costBrl = logEntry.costBrl;
         if (logEntry.totalTokens > 0) existingEnded.totalTokens = logEntry.totalTokens;
         if (logEntry.transcriptTurnsCount > 0) existingEnded.transcriptTurnsCount = logEntry.transcriptTurnsCount;
+        if (logEntry.latencyStats && (!existingEnded.latencyStats || !existingEnded.latencyStats.turnsCount)) {
+          existingEnded.latencyStats = logEntry.latencyStats;
+        }
         if (Array.isArray(logEntry.transcript) && logEntry.transcript.length > 0) {
           existingEnded.transcript = logEntry.transcript;
         }

@@ -317,7 +317,7 @@ class InworldS2SBridge extends StsBridgeBase {
     }
 
     if (msg.type === 'input_audio_buffer.speech_started') {
-      this.speechStartAt = Date.now();
+      this.markUserSpeechStarted(Date.now());
       if (this.isAgentTalking && interruptResponse && this.canTriggerBargeIn()) {
         this.interruptAgent('inworld_semantic_vad');
       }
@@ -325,7 +325,7 @@ class InworldS2SBridge extends StsBridgeBase {
     }
 
     if (msg.type === 'input_audio_buffer.speech_stopped') {
-      this.speechStartAt = Date.now();
+      this.markUserSpeechEnded(Date.now());
       return;
     }
 
@@ -352,11 +352,7 @@ class InworldS2SBridge extends StsBridgeBase {
           : this.resampler24to8.process(pcm);
       const conditioned = this._conditionTelephonyPcm8k(pcm8k);
 
-      if (this.speechStartAt && this.firstAudioLoggedTurn !== this.turnIndex) {
-        this.firstAudioLoggedTurn = this.turnIndex;
-        this.recordLatencySample(Date.now() - this.speechStartAt, this.lastBargeInStopMs);
-        this.speechStartAt = null;
-      }
+      this.markAgentFirstAudio(Date.now());
       this._pushAgentPcm8k(conditioned);
       return;
     }

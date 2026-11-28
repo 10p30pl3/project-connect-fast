@@ -21,6 +21,7 @@ const { SentenceChunker } = require('./sentence-chunker');
 const { createSttAdapter } = require('./stt-adapters');
 const { createLlmAdapter } = require('./llm-adapter');
 const { createTtsAdapter } = require('./tts-adapters');
+const { formatDelayLabel } = require('../sts-bridge-base');
 
 const GREETING_AUDIO_CACHE = new Map();
 
@@ -240,6 +241,13 @@ class ModularPipelineBridge extends EventEmitter {
       }
       if (!this.isActive) return;
       this.state = 'THINKING_AND_SPEAKING';
+      this.transcript.push({
+        speaker: 'agent',
+        text: speakableGreeting,
+        at: new Date().toISOString(),
+        delayMs: null,
+        delayLabel: 'Saudação',
+      });
       void this._speakText(speakableGreeting, this.turnGeneration, null, { endStream: true, cacheKey })
         .catch((err) => console.error(`[${this.callId}] ❌ [PIPELINE MODULAR] Erro na saudação TTS:`, err.message))
         .finally(() => {
@@ -477,10 +485,17 @@ class ModularPipelineBridge extends EventEmitter {
     }
 
     const assistantText = String(llmRes?.text || '').trim();
+    const turnDelayMs = timeToFirstAudioMs ?? (Date.now() - turnStartMs);
     if (assistantText) {
       this.messages.push({ role: 'assistant', content: assistantText });
-      this.transcript.push({ speaker: 'agent', text: assistantText, at: new Date().toISOString() });
-      this.emit('transcript', { callId: this.callId, speaker: 'agent', text: assistantText });
+      this.transcript.push({
+        speaker: 'agent',
+        text: assistantText,
+        at: new Date().toISOString(),
+        delayMs: turnDelayMs,
+        delayLabel: formatDelayLabel(turnDelayMs),
+      });
+      this.emit('transcript', { callId: this.callId, speaker: 'agent', text: assistantText, delayMs: turnDelayMs });
     }
 
     // 4. Tool calling (transferHuman, spam, etc.)
@@ -517,9 +532,16 @@ class ModularPipelineBridge extends EventEmitter {
           this.liveMonitor?.markAiFirstAudio();
         }
       }
+      const fallbackDelayMs = timeToFirstAudioMs ?? (Date.now() - turnStartMs);
       this.messages.push({ role: 'assistant', content: fallbackText });
-      this.transcript.push({ speaker: 'agent', text: fallbackText, at: new Date().toISOString() });
-      this.emit('transcript', { callId: this.callId, speaker: 'agent', text: fallbackText });
+      this.transcript.push({
+        speaker: 'agent',
+        text: fallbackText,
+        at: new Date().toISOString(),
+        delayMs: fallbackDelayMs,
+        delayLabel: formatDelayLabel(fallbackDelayMs),
+      });
+      this.emit('transcript', { callId: this.callId, speaker: 'agent', text: fallbackText, delayMs: fallbackDelayMs });
 
       const transferUuid = this.mediaBridge?.channelUuid || this.channelUuid;
       const apiCaller =
@@ -590,6 +612,13 @@ class ModularPipelineBridge extends EventEmitter {
     this.turnMetrics.push(metrics);
     this.emit('turn_metrics', metrics);
 
+    try {
+      this.callHistoryManager?.recordCallUpdate?.(this.callId, {
+        latencyStats: this.getLatencySummary(),
+        transcriptTurnsCount: this.transcript.length,
+      });
+    } catch {}
+
     console.log(
       `[${this.callId}] ⏱️ [PIPELINE LATENCY] stt=${sttLatencyMs}ms | llm1st=${llmFirstSentenceMs ?? 0}ms | tts1st=${ttsFirstAudioMs ?? 0}ms | TTFA=${timeToFirstAudioMs ?? 0}ms`,
     );
@@ -639,8 +668,32 @@ class ModularPipelineBridge extends EventEmitter {
     return res;
   }
 
+  getLatencySummary() {
+    const lmStats = this.liveMonitor ? this.liveMonitor.getStats() : null;
+    const valid = this.turnMetrics.map((m) => m.timeToFirstAudioMs).filter((n) => Number.isFinite(n));
+    const sorted = [...valid].sort((a, b) => a - b);
+    const avg = valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null;
+    const p50 = valid.length ? sorted[Math.floor(sorted.length / 2)] : null;
+    const max = valid.length ? sorted[sorted.length - 1] : null;
+    const last = valid.length ? valid[valid.length - 1] : null;
+    const useLm = Boolean(lmStats && lmStats.turnsCount > 0);
+    return {
+      lastMs: useLm ? lmStats.lastMs : last,
+      avgMs: useLm ? lmStats.avgMs : avg,
+      p50Ms: useLm ? lmStats.p50Ms : p50,
+      maxMs: useLm ? lmStats.maxMs : max,
+      turnsCount: useLm ? lmStats.turnsCount : valid.length,
+      history: useLm ? lmStats.history : [],
+      turnsMeasured: valid.length,
+      avgTimeToFirstAudioMs: avg,
+      maxTimeToFirstAudioMs: max,
+    };
+  }
+
   getCallInfo(includeTranscript = false) {
     const durationSec = this.startedAt ? Math.floor((Date.now() - this.startedAt) / 1000) : 0;
+    const latencySummary = this.getLatencySummary();
+    const lmStats = this.liveMonitor ? this.liveMonitor.getStats() : null;
     return {
       callId: this.callId,
       channelUuid: this.channelUuid,
@@ -651,6 +704,8 @@ class ModularPipelineBridge extends EventEmitter {
       stsEngine: 'pipeline',
       turnsCount: this.turnMetrics.length,
       pipelineMetrics: this.turnMetrics,
+      latencyStats: latencySummary,
+      responseLatency: lmStats && lmStats.turnsCount > 0 ? lmStats : latencySummary,
       ...(includeTranscript ? { transcript: this.transcript } : {}),
     };
   }
