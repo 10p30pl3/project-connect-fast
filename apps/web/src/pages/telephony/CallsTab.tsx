@@ -19,6 +19,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { isSuperAdminRole } from '@voll/shared';
 import { API_BASE, errorMessage, get, post } from '../../lib/api';
@@ -504,7 +505,7 @@ export function CallsTab({
           <div className="p-4"><Loading /></div>
         ) : liveQ.error ? (
           <div className="p-4"><GatewayError error={liveQ.error} onRetry={() => liveQ.refetch()} /></div>
-        ) : !calls.length ? (
+        ) : !calls.length && !transcriptCallId ? (
           <div className="p-6">
             <Empty
               title="Nenhuma chamada ativa no momento"
@@ -529,6 +530,8 @@ export function CallsTab({
             </Empty>
           </div>
         ) : (
+          <div>
+            {calls.length > 0 && (
           <TableWrap label="Chamadas em andamento">
             <table className="data w-full">
               <thead>
@@ -543,12 +546,14 @@ export function CallsTab({
                 </tr>
               </thead>
               <tbody>
-                {calls.map((c) => (
+                {calls.map((c) => {
+                  const isMonitored = transcriptCallId === c.callId;
+                  return (
                   <tr
                     key={c.callId}
                     onClick={() => setTranscriptCallId(c.callId)}
-                    className="cursor-pointer transition-colors hover:bg-slate-50/80"
-                    title={isAtLeast('advanced') ? 'Clique para abrir o Cockpit ao Vivo' : 'Clique para acompanhar a ligação ao vivo'}
+                    className={`cursor-pointer transition-colors ${isMonitored ? 'bg-brand-50/70' : 'hover:bg-slate-50/80'}`}
+                    title={isAtLeast('advanced') ? 'Clique para exibir o monitor ao vivo nesta janela' : 'Clique para acompanhar a ligação ao vivo'}
                   >
                     <td>
                       <div className="font-mono text-xs font-semibold text-slate-900">
@@ -629,12 +634,12 @@ export function CallsTab({
                       <div className="inline-flex flex-wrap items-center justify-end gap-1">
                         <Button
                           size="sm"
-                          variant="primary"
-                          title={isAtLeast('advanced') ? 'Abrir Cockpit ao Vivo (Transcrição + Controles)' : 'Acompanhar transcrição ao vivo'}
+                          variant={isMonitored ? 'secondary' : 'primary'}
+                          title={isMonitored ? 'Recolher monitor ao vivo' : isAtLeast('advanced') ? 'Abrir monitor ao vivo' : 'Acompanhar transcrição ao vivo'}
                           icon={<FileText className="size-3.5" aria-hidden />}
-                          onClick={() => setTranscriptCallId(c.callId)}
+                          onClick={() => setTranscriptCallId((prev) => (prev === c.callId ? null : c.callId))}
                         >
-                          {isAtLeast('advanced') ? 'Cockpit' : 'Acompanhar'}
+                          {isMonitored ? 'Monitorando' : isAtLeast('advanced') ? 'Cockpit' : 'Acompanhar'}
                         </Button>
                         {canOperate && (
                           <>
@@ -734,10 +739,315 @@ export function CallsTab({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </TableWrap>
+            )}
+
+            {/* Monitor ao Vivo Integrado dentro da janela de Ligações em Andamento */}
+            {transcriptCallId && (
+              <div className="border-t border-slate-200 bg-slate-50/50 p-4 space-y-3">
+                {/* Barra de cabeçalho do monitor integrado */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                  <div className="flex flex-wrap items-center gap-2 font-medium text-slate-800">
+                    <span
+                      className={`inline-block size-2 rounded-full ${activeCockpitCall ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}
+                      aria-hidden
+                    />
+                    <span>
+                      {activeCockpitCall
+                        ? `Monitor ao Vivo · ${activeCockpitCall.caller || '—'} → ${activeCockpitCall.called || '—'}`
+                        : 'Chamada encerrada (última transcrição)'}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-700">
+                      <Clock className="size-3.5 text-slate-400" aria-hidden />
+                      {fmtFullDateTimeSec(Date.now())}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 tabular-nums">
+                    {activeCockpitCall?.startedAt && (
+                      <span>
+                        Início:{' '}
+                        <strong className="font-mono text-slate-700">
+                          {fmtFullDateTimeSec(activeCockpitCall.startedAt)}
+                        </strong>
+                      </span>
+                    )}
+                    {liveTranscriptQ.dataUpdatedAt > 0 && (
+                      <span>
+                        Atualizado:{' '}
+                        <strong className="font-mono text-slate-700">
+                          {fmtFullDateTimeSec(liveTranscriptQ.dataUpdatedAt)}
+                        </strong>
+                      </span>
+                    )}
+                    {isAtLeast('advanced') && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<SlidersHorizontal className="size-3" aria-hidden />}
+                        onClick={() => {
+                          const currentId = transcriptCallId;
+                          setAdvancedMonitorInitCallId(currentId);
+                          setAdvancedMonitorInitSection('filters');
+                          setAdvancedMonitorOpen(true);
+                        }}
+                      >
+                        Filtros de Áudio
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="Fechar monitor"
+                      icon={<X className="size-3.5" aria-hidden />}
+                      onClick={() => setTranscriptCallId(null)}
+                    >
+                      Fechar
+                    </Button>
+                  </div>
+                </div>
+
+                {activeCockpitCall && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <Badge tone="brand">{elapsedSince(activeCockpitCall.startedAt)}</Badge>
+                      <Badge tone="gray">{activeCockpitCall.tenantId || 'default'}</Badge>
+                      {isAtLeast('advanced') && (
+                        <>
+                          {activeCockpitCall.deviceMode === 'viva_voz' ? (
+                            <Badge tone="amber">Viva-Voz · AEC ON</Badge>
+                          ) : activeCockpitCall.deviceMode === 'fone_ouvido' ? (
+                            <Badge tone="green">Fone · AEC OFF</Badge>
+                          ) : null}
+                          {activeCockpitCall.noiseProfile && <Badge tone="gray">{activeCockpitCall.noiseProfile}</Badge>}
+                        </>
+                      )}
+                    </div>
+                    {canOperate && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isAtLeast('advanced') && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={activeCockpitCall.isMuted ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />}
+                              onClick={() => inCallActionM.mutate({ callId: activeCockpitCall.callId, action: activeCockpitCall.isMuted ? 'unmute' : 'mute' })}
+                            >
+                              {activeCockpitCall.isMuted ? 'Reativar Mic' : 'Mudo'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={activeCockpitCall.isHeld ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+                              onClick={() => inCallActionM.mutate({ callId: activeCockpitCall.callId, action: activeCockpitCall.isHeld ? 'unhold' : 'hold' })}
+                            >
+                              {activeCockpitCall.isHeld ? 'Retomar' : 'Espera'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<VolumeX className="size-3.5" />}
+                              onClick={() => inCallActionM.mutate({ callId: activeCockpitCall.callId, action: 'interrupt' })}
+                            >
+                              Interromper IA
+                            </Button>
+                            <Select
+                              className="h-8 w-36 text-xs"
+                              aria-label="Modo de filtro Crosstalk"
+                              value={activeCockpitCall.crosstalkMode || 'atual'}
+                              onChange={(e) =>
+                                inCallActionM.mutate({
+                                  callId: activeCockpitCall.callId,
+                                  action: 'crosstalk',
+                                  body: { mode: e.target.value },
+                                })
+                              }
+                            >
+                              <option value="atual">Filtro DSP (YIN)</option>
+                              <option value="wespeaker">WeSpeaker</option>
+                              <option value="ecapa">ECAPA Neural</option>
+                              <option value="none">Sem Filtro</option>
+                            </Select>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<MessageSquare className="size-3.5" />}
+                              onClick={() => setSayCall(activeCockpitCall)}
+                            >
+                              Say
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<PhoneForwarded className="size-3.5" />}
+                              onClick={() => setXferCall(activeCockpitCall)}
+                            >
+                              Transferir
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          icon={<PhoneOff className="size-3.5" />}
+                          loading={hangupM.isPending && hangupM.variables?.callId === activeCockpitCall.callId}
+                          disabled={hangupM.isPending}
+                          onClick={() => hangupM.mutate(activeCockpitCall)}
+                        >
+                          Desligar
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <LiveVoiceMonitor
+                  callId={transcriptCallId}
+                  call={activeCockpitCall}
+                  isAdvanced={isAtLeast('advanced')}
+                />
+
+                {isAtLeast('advanced') &&
+                  activeCockpitCall?.extractedData &&
+                  Object.keys(activeCockpitCall.extractedData).length > 0 && (
+                    <div className="max-h-24 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3">
+                      <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Dados Estruturados Coletados ao Vivo
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {Object.entries(activeCockpitCall.extractedData).map(([k, v]) => (
+                          <Badge key={k} tone="brand">
+                            {k}: <strong>{typeof v === 'object' ? JSON.stringify(v) : String(v ?? '—')}</strong>
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                {liveTranscriptQ.isLoading ? (
+                  <Loading rows={3} />
+                ) : (() => {
+                    const data = liveTranscriptQ.data;
+                    const turns: {
+                      role?: string;
+                      speaker?: string;
+                      text?: string;
+                      content?: string;
+                      at?: string | number;
+                      timestamp?: string | number;
+                      ts?: string | number;
+                      createdAt?: string | number;
+                      time?: string | number;
+                      delayMs?: number | null;
+                      delayLabel?: string | null;
+                    }[] = Array.isArray(data?.transcript)
+                      ? data.transcript
+                      : Array.isArray(data?.turns)
+                        ? data.turns
+                        : [];
+                    if (turns.length > 0 && typeof turns[0] === 'object') {
+                      return (
+                        <div className="relative flex flex-col">
+                          <div
+                            ref={transcriptScrollRef}
+                            onScroll={(e) => handleTranscriptScroll(e.currentTarget)}
+                            className="max-h-[340px] min-h-[160px] space-y-2.5 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4"
+                          >
+                            {turns.map((t, i) => {
+                              const isAgent = /^(agent|assistant|ai|ia|atendente)/i.test(t.role || t.speaker || '');
+                              const turnAt = t.at ?? t.timestamp ?? t.ts ?? t.createdAt ?? t.time;
+                              const turnDelayBadge = isAgent
+                                ? t.delayLabel ||
+                                  (t.delayMs != null
+                                    ? t.delayMs < 1000
+                                      ? `Delay: ${t.delayMs}ms`
+                                      : `Delay: ${(t.delayMs / 1000).toFixed(1)}s`
+                                    : null)
+                                : null;
+                              return (
+                                <div key={i} className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}>
+                                  <span className="mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                    <span>{isAgent ? 'Agente IA' : 'Cliente'}</span>
+                                    {turnAt !== undefined && turnAt !== null && turnAt !== '' && (
+                                      <span className="font-mono font-normal normal-case tabular-nums text-slate-400">
+                                        · {fmtFullDateTimeSec(turnAt)}
+                                      </span>
+                                    )}
+                                    {turnDelayBadge && (
+                                      <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium normal-case tabular-nums text-slate-600">
+                                        ⏱ {turnDelayBadge}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <div
+                                    className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs shadow-2xs ${
+                                      isAgent
+                                        ? 'rounded-tr-xs bg-brand-700 text-white'
+                                        : 'rounded-tl-xs border border-slate-200 bg-slate-50 text-slate-800'
+                                    }`}
+                                  >
+                                    {t.text || t.content || String(t)}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {autoScrollPaused && (
+                            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                className="pointer-events-auto shadow-md"
+                                icon={<ArrowDown className="size-3.5" />}
+                                onClick={() => {
+                                  shouldAutoScrollRef.current = true;
+                                  setAutoScrollPaused(false);
+                                  scrollTranscriptToBottom();
+                                }}
+                              >
+                                Acompanhar novas falas
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="relative flex flex-col">
+                        <pre
+                          ref={transcriptPreRef}
+                          onScroll={(e) => handleTranscriptScroll(e.currentTarget)}
+                          className="max-h-[300px] min-h-[140px] overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-4 font-mono text-xs text-slate-100"
+                        >
+                          {renderTranscriptBody(data)}
+                        </pre>
+                        {autoScrollPaused && (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="pointer-events-auto shadow-md"
+                              icon={<ArrowDown className="size-3.5" />}
+                              onClick={() => {
+                                shouldAutoScrollRef.current = true;
+                                setAutoScrollPaused(false);
+                                scrollTranscriptToBottom();
+                              }}
+                            >
+                              Acompanhar novas falas
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+              </div>
+            )}
+          </div>
         )}
       </Card>
 
@@ -1232,309 +1542,6 @@ export function CallsTab({
               </Select>
             )}
           </Field>
-        </div>
-      </Modal>
-
-      {/* Modal Cockpit Unificado & Transcrição ao Vivo */}
-      <Modal
-        open={!!transcriptCallId}
-        onOpenChange={(o) => !o && setTranscriptCallId(null)}
-        title={
-          isAtLeast('advanced')
-            ? activeCockpitCall
-              ? `Cockpit ao Vivo · ${activeCockpitCall.caller || '—'} → ${activeCockpitCall.called || '—'}`
-              : 'Transcrição em Tempo Real'
-            : 'Acompanhar Ligação ao Vivo'
-        }
-        description={isAtLeast('advanced') ? (transcriptCallId ?? undefined) : undefined}
-        wide
-        contentClassName="h-[min(88dvh,840px)]"
-        bodyClassName="flex flex-col overflow-y-auto"
-      >
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          {/* Barra de data/hora/minuto/segundo ao vivo */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
-            <div className="flex items-center gap-2 font-medium text-slate-800">
-              <span className="inline-block size-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden />
-              <span>Ao vivo</span>
-              <span className="text-slate-300">·</span>
-              <span className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-700">
-                <Clock className="size-3.5 text-slate-400" aria-hidden />
-                {fmtFullDateTimeSec(Date.now())}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 tabular-nums">
-              {activeCockpitCall?.startedAt && (
-                <span>Início: <strong className="font-mono text-slate-700">{fmtFullDateTimeSec(activeCockpitCall.startedAt)}</strong></span>
-              )}
-              {liveTranscriptQ.dataUpdatedAt > 0 && (
-                <span>Atualizado: <strong className="font-mono text-slate-700">{fmtFullDateTimeSec(liveTranscriptQ.dataUpdatedAt)}</strong></span>
-              )}
-              {isAtLeast('advanced') && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<SlidersHorizontal className="size-3" aria-hidden />}
-                  onClick={() => {
-                    const currentId = transcriptCallId;
-                    setTranscriptCallId(null);
-                    setAdvancedMonitorInitCallId(currentId);
-                    setAdvancedMonitorInitSection('filters');
-                    setAdvancedMonitorOpen(true);
-                  }}
-                >
-                  Filtros de Áudio
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {activeCockpitCall && (
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <Badge tone="brand">{elapsedSince(activeCockpitCall.startedAt)}</Badge>
-                <Badge tone="gray">{activeCockpitCall.tenantId || 'default'}</Badge>
-                {isAtLeast('advanced') && (
-                  <>
-                    {activeCockpitCall.deviceMode === 'viva_voz' ? (
-                      <Badge tone="amber">Viva-Voz · AEC ON</Badge>
-                    ) : activeCockpitCall.deviceMode === 'fone_ouvido' ? (
-                      <Badge tone="green">Fone · AEC OFF</Badge>
-                    ) : null}
-                    {activeCockpitCall.noiseProfile && <Badge tone="gray">{activeCockpitCall.noiseProfile}</Badge>}
-                  </>
-                )}
-              </div>
-              {canOperate && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {isAtLeast('advanced') && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={activeCockpitCall.isMuted ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />}
-                        onClick={() => inCallActionM.mutate({ callId: activeCockpitCall.callId, action: activeCockpitCall.isMuted ? 'unmute' : 'mute' })}
-                      >
-                        {activeCockpitCall.isMuted ? 'Reativar Mic' : 'Mudo'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={activeCockpitCall.isHeld ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                        onClick={() => inCallActionM.mutate({ callId: activeCockpitCall.callId, action: activeCockpitCall.isHeld ? 'unhold' : 'hold' })}
-                      >
-                        {activeCockpitCall.isHeld ? 'Retomar' : 'Espera'}
-                      </Button>
-                    </>
-                  )}
-                  {isAtLeast('advanced') && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={<VolumeX className="size-3.5" />}
-                        onClick={() => inCallActionM.mutate({ callId: activeCockpitCall.callId, action: 'interrupt' })}
-                      >
-                        Interromper IA
-                      </Button>
-                      <Select
-                        className="h-8 w-36 text-xs"
-                        aria-label="Modo de filtro Crosstalk"
-                        value={activeCockpitCall.crosstalkMode || 'atual'}
-                        onChange={(e) =>
-                          inCallActionM.mutate({
-                            callId: activeCockpitCall.callId,
-                            action: 'crosstalk',
-                            body: { mode: e.target.value },
-                          })
-                        }
-                      >
-                        <option value="atual">Filtro DSP (YIN)</option>
-                        <option value="wespeaker">WeSpeaker</option>
-                        <option value="ecapa">ECAPA Neural</option>
-                        <option value="none">Sem Filtro</option>
-                      </Select>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={<MessageSquare className="size-3.5" />}
-                        onClick={() => setSayCall(activeCockpitCall)}
-                      >
-                        Say
-                      </Button>
-                    </>
-                  )}
-                  {isAtLeast('advanced') && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<PhoneForwarded className="size-3.5" />}
-                      onClick={() => setXferCall(activeCockpitCall)}
-                    >
-                      Transferir
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    icon={<PhoneOff className="size-3.5" />}
-                    loading={hangupM.isPending && hangupM.variables?.callId === activeCockpitCall.callId}
-                    disabled={hangupM.isPending}
-                    onClick={() => hangupM.mutate(activeCockpitCall)}
-                  >
-                    Desligar
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {transcriptCallId && (
-            <div className="shrink-0">
-              <LiveVoiceMonitor
-                callId={transcriptCallId}
-                call={activeCockpitCall}
-                isAdvanced={isAtLeast('advanced')}
-              />
-            </div>
-          )}
-
-          {isAtLeast('advanced') &&
-            activeCockpitCall?.extractedData &&
-            Object.keys(activeCockpitCall.extractedData).length > 0 && (
-              <div className="max-h-24 shrink-0 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Dados Estruturados Coletados ao Vivo
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {Object.entries(activeCockpitCall.extractedData).map(([k, v]) => (
-                    <Badge key={k} tone="brand">
-                      {k}: <strong>{typeof v === 'object' ? JSON.stringify(v) : String(v ?? '—')}</strong>
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            )}
-
-          {liveTranscriptQ.isLoading ? (
-            <div className="min-h-0 flex-1">
-              <Loading rows={3} />
-            </div>
-          ) : (() => {
-              const data = liveTranscriptQ.data;
-              const turns: {
-                role?: string;
-                speaker?: string;
-                text?: string;
-                content?: string;
-                at?: string | number;
-                timestamp?: string | number;
-                ts?: string | number;
-                createdAt?: string | number;
-                time?: string | number;
-                delayMs?: number | null;
-                delayLabel?: string | null;
-              }[] = Array.isArray(data?.transcript)
-                ? data.transcript
-                : Array.isArray(data?.turns)
-                  ? data.turns
-                  : [];
-              if (turns.length > 0 && typeof turns[0] === 'object') {
-                return (
-                  <div className="relative flex min-h-[180px] flex-1 flex-col">
-                    <div
-                      ref={transcriptScrollRef}
-                      onScroll={(e) => handleTranscriptScroll(e.currentTarget)}
-                      className="min-h-0 flex-1 space-y-2.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-4"
-                    >
-                      {turns.map((t, i) => {
-                        const isAgent = /^(agent|assistant|ai|ia|atendente)/i.test(t.role || t.speaker || '');
-                        const turnAt = t.at ?? t.timestamp ?? t.ts ?? t.createdAt ?? t.time;
-                        const turnDelayBadge = isAgent
-                          ? t.delayLabel ||
-                            (t.delayMs != null
-                              ? t.delayMs < 1000
-                                ? `Delay: ${t.delayMs}ms`
-                                : `Delay: ${(t.delayMs / 1000).toFixed(1)}s`
-                              : null)
-                          : null;
-                        return (
-                          <div key={i} className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}>
-                            <span className="mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                              <span>{isAgent ? 'Agente IA' : 'Cliente'}</span>
-                              {turnAt !== undefined && turnAt !== null && turnAt !== '' && (
-                                <span className="font-mono font-normal normal-case tabular-nums text-slate-400">
-                                  · {fmtFullDateTimeSec(turnAt)}
-                                </span>
-                              )}
-                              {turnDelayBadge && (
-                                <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium normal-case tabular-nums text-slate-600">
-                                  ⏱ {turnDelayBadge}
-                                </span>
-                              )}
-                            </span>
-                            <div
-                              className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs shadow-2xs ${
-                                isAgent
-                                  ? 'rounded-tr-xs bg-brand-700 text-white'
-                                  : 'rounded-tl-xs border border-slate-200 bg-white text-slate-800'
-                              }`}
-                            >
-                              {t.text || t.content || String(t)}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {autoScrollPaused && (
-                      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="pointer-events-auto shadow-md"
-                          icon={<ArrowDown className="size-3.5" />}
-                          onClick={() => {
-                            shouldAutoScrollRef.current = true;
-                            setAutoScrollPaused(false);
-                            scrollTranscriptToBottom();
-                          }}
-                        >
-                          Acompanhar novas falas
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                );
-              }
-              return (
-                <div className="relative flex min-h-[180px] flex-1 flex-col">
-                  <pre
-                    ref={transcriptPreRef}
-                    onScroll={(e) => handleTranscriptScroll(e.currentTarget)}
-                    className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-4 font-mono text-xs text-slate-100"
-                  >
-                    {renderTranscriptBody(data)}
-                  </pre>
-                  {autoScrollPaused && (
-                    <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="pointer-events-auto shadow-md"
-                        icon={<ArrowDown className="size-3.5" />}
-                        onClick={() => {
-                          shouldAutoScrollRef.current = true;
-                          setAutoScrollPaused(false);
-                          scrollTranscriptToBottom();
-                        }}
-                      >
-                        Acompanhar novas falas
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
         </div>
       </Modal>
 
